@@ -1,0 +1,342 @@
+import { useMemo, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { T, F } from '@/tokens';
+import { Chrome, GhostBtn, PrimaryBtn, Solid } from '@/components';
+import {
+  CADENCE_OPTIONS,
+  TERM_OPTIONS,
+  useApplicationState,
+  type Cadence,
+} from '@/state/ApplicationState';
+import { calcQuote } from '@/data/quote';
+
+const AMOUNT_MIN = 50;
+const AMOUNT_MAX = 24_800;
+
+const fmtCurrency = (n: number, digits = 2) =>
+  n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+export function L2LiveTerms() {
+  const nav = useNavigate();
+  const { loanDraft, updateLoanDraft } = useApplicationState();
+  const { amount, termMonths, cadence } = loanDraft;
+
+  const trackRef = useRef<HTMLDivElement>(null);
+  const sliderPct = clamp01((amount - AMOUNT_MIN) / (AMOUNT_MAX - AMOUNT_MIN));
+
+  const setAmountFromClientX = (clientX: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pct = clamp01((clientX - rect.left) / rect.width);
+    const raw = AMOUNT_MIN + pct * (AMOUNT_MAX - AMOUNT_MIN);
+    updateLoanDraft({ amount: Math.round(raw / 50) * 50 });
+  };
+
+  const onSliderDown = (e: React.PointerEvent) => {
+    (e.target as Element).setPointerCapture?.(e.pointerId);
+    setAmountFromClientX(e.clientX);
+  };
+  const onSliderMove = (e: React.PointerEvent) => {
+    if (e.buttons !== 1) return;
+    setAmountFromClientX(e.clientX);
+  };
+
+  const quote = useMemo(() => calcQuote(amount, termMonths, cadence), [amount, termMonths, cadence]);
+
+  /* Per-cadence preview math — drives the three cadence cards. */
+  const cadencePreviews = useMemo(
+    () =>
+      CADENCE_OPTIONS.map((c) => {
+        const q = calcQuote(amount, termMonths, c);
+        return { label: c, payments: q.totalPeriods, perPayment: q.perPayment };
+      }),
+    [amount, termMonths]
+  );
+
+  return (
+    <Chrome tab="UNRUGD — tune your loan" url="unrugd.xyz/borrow/tune" navActive="borrow">
+      <div style={{ flex: 1, padding: '28px 48px', position: 'relative' }}>
+        <h2
+          style={{
+            fontFamily: F.serif,
+            fontWeight: 300,
+            fontSize: 40,
+            lineHeight: 0.95,
+            letterSpacing: '-0.03em',
+            margin: '0 0 20px',
+            color: T.text,
+          }}
+        >
+          Tune the loan, watch the rate.
+        </h2>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {/* Amount + slider */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              justifyContent: 'space-between',
+              borderBottom: `1px solid ${T.rule}`,
+              paddingBottom: 18,
+            }}
+          >
+            <div style={leftColStyle}>
+              <div style={fieldLabelStyle}>Amount</div>
+              <div style={bigValueStyle}>${amount.toLocaleString()}</div>
+            </div>
+            <div style={{ flex: 1, marginLeft: 44 }}>
+              <div
+                ref={trackRef}
+                onPointerDown={onSliderDown}
+                onPointerMove={onSliderMove}
+                style={{
+                  position: 'relative',
+                  height: 4,
+                  background: T.rule,
+                  marginTop: 26,
+                  cursor: 'pointer',
+                  touchAction: 'none',
+                }}
+              >
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    height: 4,
+                    width: `${sliderPct * 100}%`,
+                    background: T.text,
+                    pointerEvents: 'none',
+                  }}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: -7,
+                    left: `calc(${sliderPct * 100}% - 9px)`,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <Solid size={16} color={T.accent} />
+                </div>
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 14,
+                    left: 0,
+                    fontFamily: F.mono,
+                    fontSize: 10,
+                    color: T.stone,
+                  }}
+                >
+                  ${AMOUNT_MIN}
+                </div>
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 14,
+                    right: 0,
+                    fontFamily: F.mono,
+                    fontSize: 10,
+                    color: T.stone,
+                  }}
+                >
+                  ${AMOUNT_MAX.toLocaleString()} max
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Term chips */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              justifyContent: 'space-between',
+              borderBottom: `1px solid ${T.rule}`,
+              paddingBottom: 18,
+            }}
+          >
+            <div style={leftColStyle}>
+              <div style={fieldLabelStyle}>Term</div>
+              <div style={bigValueStyle}>{termMonths} mo</div>
+            </div>
+            <div style={{ flex: 1, marginLeft: 44, display: 'flex', gap: 8, marginTop: 26 }}>
+              {TERM_OPTIONS.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => updateLoanDraft({ termMonths: m })}
+                  style={chipBtnStyle(m === termMonths)}
+                >
+                  {m} mo
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Repayment cadence */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              justifyContent: 'space-between',
+              borderBottom: `1px solid ${T.rule}`,
+              paddingBottom: 18,
+            }}
+          >
+            <div style={leftColStyle}>
+              <div style={fieldLabelStyle}>Repayment</div>
+              <div style={bigValueStyle}>{cadence}</div>
+              <div
+                style={{
+                  fontFamily: F.mono,
+                  fontSize: 10,
+                  color: T.stone,
+                  marginTop: 6,
+                  letterSpacing: '0.04em',
+                }}
+              >
+                {cadence === 'Monthly'
+                  ? 'auto-debit on the 16th'
+                  : cadence === 'Weekly'
+                    ? 'auto-debit weekly'
+                    : 'auto-debit daily'}
+              </div>
+            </div>
+            <div style={{ flex: 1, marginLeft: 44, display: 'flex', gap: 8, marginTop: 26 }}>
+              {cadencePreviews.map((p) => {
+                const active = p.label === cadence;
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => updateLoanDraft({ cadence: p.label as Cadence })}
+                    style={{
+                      flex: 1,
+                      padding: '12px 14px',
+                      border: `1px solid ${active ? T.text : T.rule}`,
+                      background: active ? T.statusBg : 'transparent',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      font: 'inherit',
+                    }}
+                  >
+                    <span style={{ fontFamily: F.sans, fontSize: 13, fontWeight: 500, color: T.text }}>
+                      {p.label}
+                    </span>
+                    <span style={{ fontFamily: F.mono, fontSize: 10, color: T.stone, letterSpacing: '0.04em' }}>
+                      {p.payments} payments · ${fmtCurrency(p.perPayment)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Live result strip */}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 0 }}>
+            <div style={{ padding: '0 24px 0 0' }}>
+              <div style={fieldLabelStyle}>Rate</div>
+              <div
+                style={{
+                  fontFamily: F.serif,
+                  fontSize: 52,
+                  fontWeight: 300,
+                  letterSpacing: '-0.04em',
+                  lineHeight: 1,
+                  color: T.accent,
+                }}
+              >
+                {quote.rate.toFixed(1)}
+                <span style={{ fontSize: 26 }}>%</span>
+              </div>
+              <div style={{ fontFamily: F.mono, fontSize: 10, color: T.stone, marginTop: 6 }}>
+                APR · fixed
+              </div>
+            </div>
+            <div style={{ padding: '0 24px', borderLeft: `1px solid ${T.rule}` }}>
+              <div style={fieldLabelStyle}>Per payment</div>
+              <div
+                style={{
+                  fontFamily: F.serif,
+                  fontSize: 42,
+                  fontWeight: 300,
+                  letterSpacing: '-0.04em',
+                  lineHeight: 1,
+                  color: T.text,
+                }}
+              >
+                ${fmtCurrency(quote.perPayment)}
+              </div>
+            </div>
+            <div style={{ padding: '0 0 0 24px', borderLeft: `1px solid ${T.rule}` }}>
+              <div style={fieldLabelStyle}>Total interest</div>
+              <div
+                style={{
+                  fontFamily: F.serif,
+                  fontSize: 42,
+                  fontWeight: 300,
+                  letterSpacing: '-0.04em',
+                  lineHeight: 1,
+                  color: T.text,
+                }}
+              >
+                ${fmtCurrency(quote.totalInterest)}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+            <PrimaryBtn onClick={() => nav('/borrow/confirm')}>Sign &amp; receive funds</PrimaryBtn>
+            <GhostBtn>Save quote</GhostBtn>
+          </div>
+        </div>
+      </div>
+    </Chrome>
+  );
+}
+
+const leftColStyle = {
+  width: 280,
+  flexShrink: 0,
+} as const;
+
+const fieldLabelStyle = {
+  fontFamily: F.mono,
+  fontSize: 10,
+  color: T.stone,
+  letterSpacing: '0.10em',
+  textTransform: 'uppercase',
+} as const;
+
+const bigValueStyle = {
+  fontFamily: F.serif,
+  fontSize: 60,
+  fontWeight: 300 as const,
+  letterSpacing: '-0.04em',
+  lineHeight: 1,
+  color: T.text,
+};
+
+function chipBtnStyle(active: boolean) {
+  return {
+    padding: '7px 13px',
+    fontFamily: F.sans,
+    fontSize: 12,
+    fontWeight: 500,
+    border: `1px solid ${active ? T.text : T.rule}`,
+    background: active ? T.statusBg : 'transparent',
+    color: active ? T.statusFg : T.stone,
+    cursor: 'pointer',
+  } as const;
+}
+
+function clamp01(x: number) {
+  return Math.max(0, Math.min(1, x));
+}

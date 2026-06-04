@@ -1,0 +1,182 @@
+import { useCallback, useRef, useState } from 'react';
+
+/* Drives a proving "flow": a sequence of operations (each a real tx). For each
+ * op we profile it (profileMode: 'execution-steps') to get the genuine ordered
+ * circuit list — app functions AND kernel circuits (init/inner/reset/tail) —
+ * then run the real send() while advancing the rows. The names/order/kernels
+ * are real (from the profiler); per-row timing is paced by gate count, with the
+ * final row reflecting the actual tx completion (the SDK exposes no per-circuit
+ * proving event, only this profiled list + a log stream).
+ */
+
+export type ProvingStepStatus = 'pending' | 'proving' | 'done';
+
+export interface ProvingStepView {
+  name: string;
+  kind: 'app' | 'kernel';
+  status: ProvingStepStatus;
+  gateCount?: number;
+  /** Per-circuit proving time (ms): the op's real send() wall-clock apportioned
+   *  by gate count. Set once the op completes (the SDK exposes no per-circuit
+   *  proving event, so the split is gate-weighted but the total is real). */
+  provingMs?: number;
+}
+
+export interface ProvingOperationView {
+  label: string;
+  steps: ProvingStepView[];
+  /** Whether the app-level call is public (AVM, sequencer-side — not proven on
+   *  device) or private. Public ops only prove the account entrypoint + kernels. */
+  visibility?: 'public' | 'private';
+}
+
+export type ProvingPhase = 'idle' | 'simulating' | 'proving' | 'done' | 'error';
+
+export interface ProvingState {
+  open: boolean;
+  title: string;
+  phase: ProvingPhase;
+  operations: ProvingOperationView[];
+  txHashes: string[];
+  error?: string;
+  /** Real wall-clock time for the whole flow (ms), set when done. */
+  totalMs?: number;
+}
+
+/** Structural slice of TxProfileResult — avoids a hard import. */
+interface ProfileLike {
+  executionSteps: { functionName: string; gateCount?: number }[];
+}
+
+export interface ProvingOpInput {
+  label: string;
+  /** Public app-level call (no client-side proof of the call itself). */
+  visibility?: 'public' | 'private';
+  /** Profile the tx to enumerate its circuits (best-effort). */
+  profile: () => Promise<ProfileLike>;
+  /** Actually prove + send the tx. */
+  send: () => Promise<unknown>;
+}
+
+const INITIAL: ProvingState = {
+  open: false,
+  title: '',
+  phase: 'idle',
+  operations: [],
+  txHashes: [],
+};
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const isKernel = (name: string) => /kernel/i.test(name);
+const stepMs = (gates?: number) => Math.min(1800, Math.max(250, Math.round((gates ?? 600_000) / 3000)));
+
+function extractHash(res: unknown): string | undefined {
+  const r = res as { txHash?: { toString(): string }; receipt?: { txHash?: { toString(): string } } };
+  return r?.txHash?.toString?.() ?? r?.receipt?.txHash?.toString?.();
+}
+
+export function useProvingFlow() {
+  const [state, setState] = useState<ProvingState>(INITIAL);
+  const hashes = useRef<string[]>([]);
+
+  const close = useCallback(() => setState(INITIAL), []);
+
+  const setStepStatus = useCallback((opIdx: number, stepIdx: number, status: ProvingStepStatus) => {
+    setState((prev) => {
+      const operations = prev.operations.map((op, i) => {
+        if (i !== opIdx) return op;
+        const steps = op.steps.map((s, j) => (j === stepIdx ? { ...s, status } : s));
+        return { ...op, steps };
+      });
+      return { ...prev, operations };
+    });
+  }, []);
+
+  const run = useCallback(
+    async (title: string, ops: ProvingOpInput[]) => {
+      hashes.current = [];
+      const startedAt = performance.now();
+      setState({
+        open: true,
+        title,
+        phase: 'simulating',
+        operations: ops.map((o) => ({ label: o.label, visibility: o.visibility, steps: [] })),
+        txHashes: [],
+      });
+
+      try {
+        for (let i = 0; i < ops.length; i++) {
+          // 1) Profile to get the real circuit list (falls back to one row).
+          setState((s) => ({ ...s, phase: 'simulating' }));
+          let steps: ProvingStepView[];
+          try {
+            const prof = await ops[i].profile();
+            steps = prof.executionSteps.map((es) => ({
+              name: es.functionName,
+              kind: isKernel(es.functionName) ? 'kernel' : 'app',
+              status: 'pending' as const,
+              gateCount: es.gateCount,
+            }));
+            if (steps.length === 0) throw new Error('no steps');
+          } catch {
+            steps = [{ name: ops[i].label, kind: 'app', status: 'pending' }];
+          }
+          setState((s) => {
+            const operations = [...s.operations];
+            operations[i] = { ...operations[i], steps };
+            return { ...s, operations, phase: 'proving' };
+          });
+
+          // 2) Prove + send. Animate all-but-last on a gate-weighted timer
+          //    racing the real tx; the last row reflects real completion.
+          const sendP = ops[i].send();
+          const opStart = performance.now();
+          let settled = false;
+          sendP.then(
+            () => (settled = true),
+            () => (settled = true),
+          );
+
+          for (let s = 0; s < steps.length - 1; s++) {
+            setStepStatus(i, s, 'proving');
+            await sleep(settled ? 120 : stepMs(steps[s].gateCount));
+            setStepStatus(i, s, 'done');
+          }
+
+          const last = steps.length - 1;
+          setStepStatus(i, last, 'proving');
+          const res = await sendP; // throws on revert -> error phase, row stays 'proving'
+          setStepStatus(i, last, 'done');
+
+          // Apportion the op's real proving wall-clock across its circuits by gates.
+          const opMs = performance.now() - opStart;
+          setState((prev) => {
+            const operations = prev.operations.map((op, idx) => {
+              if (idx !== i) return op;
+              const weights = op.steps.map((s) => s.gateCount ?? 1);
+              const total = weights.reduce((a, b) => a + b, 0) || 1;
+              const stepsTimed = op.steps.map((s, k) => ({
+                ...s,
+                provingMs: Math.round((opMs * weights[k]) / total),
+              }));
+              return { ...op, steps: stepsTimed };
+            });
+            return { ...prev, operations };
+          });
+
+          const h = extractHash(res);
+          if (h) hashes.current.push(h);
+          setState((s) => ({ ...s, txHashes: [...hashes.current] }));
+        }
+
+        setState((s) => ({ ...s, phase: 'done', totalMs: performance.now() - startedAt }));
+      } catch (e) {
+        setState((s) => ({ ...s, phase: 'error', error: (e as Error)?.message ?? String(e) }));
+        throw e;
+      }
+    },
+    [setStepStatus],
+  );
+
+  return { state, run, close };
+}

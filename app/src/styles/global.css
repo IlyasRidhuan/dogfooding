@@ -1,0 +1,19 @@
+@import './fonts.css';
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: #F0E6D0;
+  color: #2A1A0A;
+  font-family: "ABC Oracle", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+::selection { background: #1E5145; color: #F0E6D0; }
+
+button { font: inherit; }
+a { color: inherit; text-decoration: none; }
+

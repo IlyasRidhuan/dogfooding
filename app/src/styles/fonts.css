@@ -1,0 +1,92 @@
+/* UNRUGD · Broadsheet — font faces (Aztec design system).
+ * Sources served from /fonts (Vite public dir).
+ */
+
+@font-face {
+  font-family: "ABC Oracle";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/ABCOracle-Book.woff2") format("woff2"),
+       url("/fonts/ABCOracle-Book.woff") format("woff"),
+       url("/fonts/ABCOracle-Book.otf") format("opentype");
+}
+@font-face {
+  font-family: "ABC Oracle";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/ABCOracle-Medium.woff2") format("woff2"),
+       url("/fonts/ABCOracle-Medium.woff") format("woff"),
+       url("/fonts/ABCOracle-Medium.otf") format("opentype");
+}
+
+@font-face {
+  font-family: "ABC Arizona Serif";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/fonts/ABCArizonaSerif-Light.woff2") format("woff2"),
+       url("/fonts/ABCArizonaSerif-Light.woff") format("woff"),
+       url("/fonts/ABCArizonaSerif-Light.otf") format("opentype");
+}
+@font-face {
+  font-family: "ABC Arizona Serif";
+  font-style: italic;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/fonts/ABCArizonaSerif-LightItalic.woff2") format("woff2"),
+       url("/fonts/ABCArizonaSerif-LightItalic.woff") format("woff"),
+       url("/fonts/ABCArizonaSerif-LightItalic.otf") format("opentype");
+}
+
+@font-face {
+  font-family: "ABC Arizona Text";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/fonts/ABCArizonaText-Light.woff2") format("woff2"),
+       url("/fonts/ABCArizonaText-Light.woff") format("woff"),
+       url("/fonts/ABCArizonaText-Light.otf") format("opentype");
+}
+@font-face {
+  font-family: "ABC Arizona Text";
+  font-style: italic;
+  font-weight: 300;
+  font-display: swap;
+  src: url("/fonts/ABCArizonaText-LightItalic.woff2") format("woff2"),
+       url("/fonts/ABCArizonaText-LightItalic.woff") format("woff"),
+       url("/fonts/ABCArizonaText-LightItalic.otf") format("opentype");
+}
+@font-face {
+  font-family: "ABC Arizona Text";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/ABCArizonaText-Regular.woff2") format("woff2"),
+       url("/fonts/ABCArizonaText-Regular.woff") format("woff"),
+       url("/fonts/ABCArizonaText-Regular.otf") format("opentype");
+}
+
+@font-face {
+  font-family: "MD Thermochrome";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/MDThermochrome0.3-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "MD Thermochrome";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/MDThermochrome0.3-Medium.woff2") format("woff2");
+}
+@font-face {
+  font-family: "MD Thermochrome Var";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/MDThermochrome0.3-Variable.woff2") format("woff2-variations"),
+       url("/fonts/MDThermochrome0.3-Variable.ttf") format("truetype-variations");
+}
