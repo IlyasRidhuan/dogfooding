@@ -1,0 +1,8 @@
+[package]
+name = "plaid_credit_check"
+type = "bin"
+authors = ["zktls Plaid credit-check - inner circuit (UltraHonk, recursively verified)"]
+
+[dependencies]
+att_verifier_lib = { path = "../primus_att_verifier_lib" }
+poseidon = { tag = "v0.3.0", git = "https://github.com/noir-lang/poseidon" }

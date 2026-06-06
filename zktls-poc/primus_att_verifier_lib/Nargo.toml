@@ -1,0 +1,10 @@
+[package]
+name = "att_verifier_lib"
+type = "lib"
+authors = ["ported to Aztec 4.3.0 / nargo beta.21"]
+
+# v0.3.0 of both libs is what aztec-packages v4.3.0 uses, so it compiles under
+# nargo 1.0.0-beta.21 (the v0.2.x tags the original demo pinned do NOT).
+[dependencies]
+poseidon = { tag = "v0.3.0", git = "https://github.com/noir-lang/poseidon" }
+sha256 = { tag = "v0.3.0", git = "https://github.com/noir-lang/sha256" }

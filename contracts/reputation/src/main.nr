@@ -37,14 +37,15 @@ pub contract Reputation {
         );
     }
 
-    // For now we just assume some structure to the public inputs but it would be good if it was retrievable someohow
+    // For now we just assume some structure to the public inputs but it would be good if it was retrievable someohow.
+    // The assumed structure is [owner_id, <some value>, name_commitment]
     #[external("private")]
     fn verify_attestation(
         owner_id: Field,
         reputation_source_id: u16,
         vk: UltraHonkVerificationKey,
         proof: UltraHonkZKProof,
-        public_inputs: [Field; 2],
+        public_inputs: [Field; 3],
         key_hash: Field,
     ) {
         // If we use BB (which we are), IIUC we can be safe that key_hash = H(vk). So no need to recompute here.

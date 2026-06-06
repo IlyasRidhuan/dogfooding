@@ -15,6 +15,7 @@ build/
 # Noir / Aztec compile output
 # (generated TS artifacts in app/src/aztec/artifacts ARE committed — not ignored)
 target/
+out/
 
 # Environment / secrets
 .env
