@@ -1,0 +1,8 @@
+[package]
+name = "plaid_credit_check_lib"
+type = "lib"
+authors = ["zktls Plaid credit-check - shared tier logic (generic over MIN_CREDIT_LIMIT)"]
+
+[dependencies]
+att_verifier_lib = { path = "../../primus_att_verifier_lib" }
+poseidon = { tag = "v0.3.0", git = "https://github.com/noir-lang/poseidon" }

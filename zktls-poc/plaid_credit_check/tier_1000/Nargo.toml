@@ -1,0 +1,7 @@
+[package]
+name = "plaid_credit_check_1000"
+type = "bin"
+authors = ["zktls Plaid credit-check - tier MIN_CREDIT_LIMIT=1000"]
+
+[dependencies]
+plaid_credit_check_lib = { path = "../lib" }

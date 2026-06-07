@@ -1,10 +1,12 @@
 # zkTLS Plaid credit-check — Aztec 4.3.0
 
 Prove an attested **credit-card limit ≥ a threshold without revealing the value**, plus a
-**commitment to the account-holder's name**, as a standalone Noir circuit that produces an
-**UltraHonk proof**, recursively verified by `reputation`'s existing `verify_attestation`
-(`verify_honk_proof`). The circuit's VK hash is registered as an authorized reputation source.
-The name commitment is exposed so it can later be matched against a zkPassport-provided name.
+**commitment to the account-holder's name**, as a Noir circuit that produces an **UltraHonk
+proof**, recursively verified by `reputation`'s existing `verify_attestation`
+(`verify_honk_proof`). The threshold is pinned in the VK, so each threshold is a **separate tier
+circuit** (`tier_100` / `tier_1000` / `tier_10000`), each with its own VK hash; `reputation`
+authorizes those VK hashes, so which tier a holder used stays hidden. The name commitment is
+exposed so it can later be matched against a zkPassport-provided name.
 
 Ported from [primus-labs/zktls-verification-noir](https://github.com/primus-labs/zktls-verification-noir)
 + [hashcloak/zktls_aztec_demo](https://github.com/hashcloak/zktls_aztec_demo) (which target
@@ -15,7 +17,7 @@ Ported from [primus-labs/zktls-verification-noir](https://github.com/primus-labs
 ```
 zktls-poc/
   primus_att_verifier_lib/  # ported Primus attestation verifier (Noir lib): HASH path + COMMITMENT path
-  plaid_credit_check/       # inner circuit: verify attestation + credit_limit>=threshold + name commitment; policy pinned in the VK
+  plaid_credit_check/       # Nargo workspace: lib/ (generic verify_credit_tier<MIN>) + tier_100/ tier_1000/ tier_10000/ bins (one VK per threshold)
   tls-attestor/             # Path B (INTERIM, removable): self-hosted REAL-TLS fetcher -> Prover.toml
 ```
 
@@ -24,13 +26,13 @@ zktls-poc/
 | Piece | State |
 |---|---|
 | `primus_att_verifier_lib` (hash + commitment paths) on 4.3.0 | ✅ compiles |
-| `plaid_credit_check` inner circuit (policy pinned in VK) | ✅ compiles, **75,825 gates** (`aztec-bb gates`) |
-| Witness solved (ECDSA + URL + sha256 + threshold + name commitment) | ✅ `aztec-nargo execute` |
+| `plaid_credit_check` tier circuits (workspace; one VK per threshold) | ✅ all 3 compile, **~75,825 gates** each (`aztec-bb gates`) |
+| Witness solved (ECDSA + URL + sha256 + threshold + name commitment) | ✅ `aztec-nargo execute` (tier_100 over live Plaid data) |
 | Proof generated + natively verified | ✅ `aztec-bb` — "Proof verified successfully" |
-| Public inputs | ✅ proof **500**, vk **115**, public_inputs **3** = `[owner_id=1, min_credit_limit=1000, name_commitment]` |
-| `vk_hash` (register as the authorized source) | `0x16fe1b5c91b3895fbd0aebedcc7d9b8ec99cc94913a02056975ec12568656fe2` |
-| Live TLS source (`tls-attestor/`) | ✅ real POST to `sandbox.plaid.com/identity/get`; attests personal credit-card `balances.limit` + owner name |
-| Contract interface | ⚠️ public_inputs is now `[Field;3]`; `reputation.verify_attestation` must widen `[Field;2]`→`[Field;3]` |
+| Public inputs | ✅ proof **500**, vk **115**, public_inputs **3** = `[owner_id, min_credit_limit, name_commitment]` (tier_100 → `[1, 100, …]`) |
+| `vk_hash` per tier (the tier leaves) | tier_100 `0x10f76272…6ff3`, tier_1000 `0x16fe1b5c…6fe2`, tier_10000 `0x19eb6b80…6c6b` |
+| Live TLS source (`tls-attestor/`) | ✅ real POST to `sandbox.plaid.com/identity/get`; attests personal credit-card `balances.limit` + owner name (targets `tier_100`) |
+| Contract interface | ✅ `reputation.verify_attestation` takes `[Field;3]` and authorizes tiers by `vk_hash` via a Merkle root (tier stays hidden) |
 | In-Aztec recursive verify (sandbox tx) | ⛔ deferred (planned) |
 
 ## Why a port (not the upstream demo)
@@ -59,8 +61,8 @@ blinding where the hash path's `sha256(value)` is brute-forceable.
 4. `reputation.verify_attestation(owner_id, source_id, vk, proof, public_inputs, key_hash)`
    recursively verifies it; the contract binds `public_inputs[0]==owner_id` and trusts the
    VK hash (the authorized source). The limit and name never reach the chain — only the name
-   commitment, for a future zkPassport equality check. **Note:** this circuit now exposes 3
-   public inputs, so `verify_attestation`'s `public_inputs: [Field;2]` must widen to `[Field;3]`.
+   commitment, for a future zkPassport equality check. The contract authorizes the tier by its
+   `vk_hash` (via a committed Merkle root), so which tier the holder used stays hidden.
 
 The policy (attestor key + allowed URL + threshold) is **hardcoded in the circuit**, so the
 VK commits to it; authorizing the `vk_hash` means exactly "credit limit ≥ MIN_CREDIT_LIMIT,
@@ -75,17 +77,22 @@ attestor key = scalar `1` (pubkey = generator G, matching the circuit's pinned p
 For a real attestor, obtain a genuine signature and pin that key. (Needs Plaid sandbox creds in
 `tls-attestor/.env`; see `.env.example`.)
 
+`tls_attestor.ts` targets the `tier_100` circuit (≥100); point it at another tier by editing
+`MIN_CREDIT_LIMIT` + `TIER_DIR` at its top. The workspace's build artifacts live at
+`plaid_credit_check/target/` (one JSON per tier).
+
 ```sh
-cd tls-attestor && npm install && node tls_attestor.ts    # real TLS POST -> Prover.toml
-cp Prover.toml ../plaid_credit_check/Prover.toml
+cd tls-attestor && npm install && node tls_attestor.ts        # real TLS POST -> Prover.toml (tier_100)
+cp Prover.toml ../plaid_credit_check/tier_100/Prover.toml
 cd ../plaid_credit_check
-aztec-nargo execute witness                          # solves witness => all asserts pass
-aztec-bb write_vk -t noir-recursive -b target/plaid_credit_check.json -o ./target
-aztec-bb prove   -t noir-recursive -b target/plaid_credit_check.json \
+aztec-nargo compile                                           # builds all tier circuits
+(cd tier_100 && aztec-nargo execute witness)                 # solves => writes ../target/witness.gz
+aztec-bb write_vk -t noir-recursive -b target/plaid_credit_check_100.json -o ./target
+aztec-bb prove   -t noir-recursive -b target/plaid_credit_check_100.json \
                  -w target/witness.gz -k target/vk -o ./out --output_format json
 aztec-bb verify  -t noir-recursive -p out/proof -k target/vk -i out/public_inputs
 ```
-Result: proof.json = 500 fields, vk.json = 115 fields, public_inputs = `[1, 1000, name_commitment]`;
+Result: proof.json = 500 fields, vk.json = 115 fields, public_inputs = `[1, 100, name_commitment]`;
 native verify says "Proof verified successfully".
 
 ## On-chain cost (authoritative)

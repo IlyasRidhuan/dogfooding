@@ -62,10 +62,14 @@ const ALLOWED_URL: string = process.env.ALLOWED_URL || 'https://api.github.com';
 const SELECTOR = 'plaid:credit.balances.limit+owners.names';
 const METHOD: string = (process.env.HTTP_METHOD || 'GET').toUpperCase();
 
-// Must match the circuit globals in ../plaid_credit_check/src/main.nr
+// Must match the circuit globals in ../plaid_credit_check/lib/src/lib.nr
 const MAX_URL_LEN = 128;
 const MAX_CONTENT_LEN = 64; // fits both the limit (ASCII decimal) and the holder name
-const MIN_CREDIT_LIMIT = 1000; // must equal the pinned MIN_CREDIT_LIMIT in ../plaid_credit_check/src/main.nr
+// Targets the tier_100 circuit: must equal that tier's pinned MIN_CREDIT_LIMIT (the
+// `verify_credit_tier::<100>` in ../plaid_credit_check/tier_100). Point at a different tier
+// (tier_1000 / tier_10000) by changing this to match.
+const MIN_CREDIT_LIMIT = 100;
+const TIER_DIR = 'tier_100';
 
 // --- build request: headers (secrets) + optional POST body (${VAR} substituted) ---
 const interpolate = (s: string): string => s.replace(/\$\{([A-Z0-9_]+)\}/g, (_, k) => process.env[k] ?? '');
@@ -171,4 +175,6 @@ for (let i = 0; i < 2; i++) {
 }
 writeFileSync(new URL('./Prover.toml', import.meta.url), t);
 console.log('--- wrote Prover.toml (attestor = sk1 dev key; NOT independent) ---');
-console.log('  cp Prover.toml ../plaid_credit_check/Prover.toml && (cd ../plaid_credit_check && aztec-nargo execute witness)');
+console.log(
+  `  cp Prover.toml ../plaid_credit_check/${TIER_DIR}/Prover.toml && (cd ../plaid_credit_check/${TIER_DIR} && aztec-nargo execute witness)`,
+);
