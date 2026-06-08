@@ -21,7 +21,7 @@ const DEFAULT_DRAFT: LoanDraft = {
   amount: 12500,
   termMonths: 12,
   cadence: 'Monthly',
-  name: 'Studio runway, Q3',
+  name: '',
 };
 
 interface ApplicationState {

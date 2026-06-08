@@ -108,7 +108,6 @@ export function O4ScoreReveal() {
             </div>
             <div style={{ marginTop: 26, display: 'flex', gap: 10 }}>
               <PrimaryBtn onClick={openCreditLine}>Open Credit Line</PrimaryBtn>
-              <GhostBtn>Save quote</GhostBtn>
             </div>
           </div>
           <div>

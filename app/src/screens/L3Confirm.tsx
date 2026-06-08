@@ -4,6 +4,8 @@ import { T, F } from '@/tokens';
 import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Solid } from '@/components';
 import { useApplicationState, type Cadence } from '@/state/ApplicationState';
 import { calcQuote, Quote } from '@/data/quote';
+import { activeLoanIdSet } from '@/data/loans';
+import { setLoanLabel } from '@/data/loanLabels';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 
@@ -66,6 +68,9 @@ export function L3Confirm() {
       loan_duration_in_secs: durationSecs,
       payment_freq_in_secs: freqSecs,
     });
+    // Snapshot existing loan ids so we can identify the one this draw-down creates and remember its
+    // label (labels aren't stored on-chain — see loanLabels).
+    const before = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
     try {
       await runProving(`Drawing $${amount.toLocaleString()}`, [
         {
@@ -75,6 +80,18 @@ export function L3Confirm() {
           send: () => call.send({ from: borrower.address }),
         },
       ]);
+      // On success, find the freshly-created loan_id and store its label. The new note can lag the
+      // PXE's note discovery briefly, so retry a few times.
+      const labelText = loanDraft.name.trim() || `$${amount.toLocaleString()} loan`;
+      for (let i = 0; i < 4; i++) {
+        const after = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
+        const created = [...after].find((id) => !before.has(id));
+        if (created) {
+          setLoanLabel(created, labelText);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1200));
+      }
     } catch {
       // surfaced in the modal; stay on the page
     }
@@ -158,7 +175,7 @@ export function L3Confirm() {
               </span>
             </div> */}
             <div style={{ marginTop: 24, display: 'flex', gap: 10 }}>
-              <PrimaryBtn onClick={() => drawDownLoan(quote)}>Sign with wallet</PrimaryBtn>
+              <PrimaryBtn onClick={() => drawDownLoan(quote)}>Get Funds</PrimaryBtn>
               <GhostBtn onClick={() => nav('/borrow')}>Back</GhostBtn>
             </div>
           </div>
@@ -291,10 +308,6 @@ export function L3Confirm() {
                   ${fmtCurrency(quote.totalPaid)}
                 </span>
               </div>
-            </div>
-
-            <div style={{ marginTop: 16, fontFamily: F.text, fontSize: 12, color: T.stone, lineHeight: 1.5 }}>
-              Auto-debit from wallet. Pause one payment per loan with no penalty (interest still accrues).
             </div>
           </div>
         </div>

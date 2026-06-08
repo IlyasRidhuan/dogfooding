@@ -153,7 +153,7 @@ export function PayScreen() {
               flexDirection: 'column',
             }}
           >
-            <SectionOpener label="Tender of payment" />
+            <SectionOpener label="Repayment" />
             <div style={{ marginTop: 12 }}>
               <div
                 style={{
@@ -208,19 +208,13 @@ export function PayScreen() {
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${NEXT_PAYMENT.interest.toFixed(2)}</span>
               <span style={{ color: T.stone }}>
                 Network fee
-                <sup style={{ fontFamily: F.mono, fontSize: 9, color: T.accent2, marginLeft: 2 }}>1</sup>
               </span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>$0.00</span>
               <span style={{ color: T.stone }}>From</span>
               <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text }}>{WALLET.borrower}</span>
-              <span style={{ color: T.stone }}>
-                Posted
-                <sup style={{ fontFamily: F.mono, fontSize: 9, color: T.accent2, marginLeft: 2 }}>2</sup>
-              </span>
-              <span style={{ color: T.text }}>within 30 seconds, privately</span>
             </div>
             <div style={{ marginTop: 18, display: 'flex', gap: 8 }}>
-              <PrimaryBtn onClick={() => nav(`/loans/${id}/pay/done`)}>Sign with wallet</PrimaryBtn>
+              <PrimaryBtn onClick={() => nav(`/loans/${id}/pay/done`)}>Send Payment</PrimaryBtn>
               <GhostBtn onClick={() => nav('/loans')}>Cancel</GhostBtn>
             </div>
           </div>
@@ -254,12 +248,8 @@ export function PayScreen() {
                 lineHeight: 1.5,
               }}
             >
-              <div style={{ marginBottom: 4 }}>
-                <sup style={{ fontFamily: F.mono, fontSize: 9, color: T.accent2, marginRight: 4 }}>1</sup>
-                Network fees covered by UNRUGD through 2026.
-              </div>
               <div>
-                <sup style={{ fontFamily: F.mono, fontSize: 9, color: T.accent2, marginRight: 4 }}>2</sup>
+                <sup style={{ fontFamily: F.mono, fontSize: 9, color: T.accent2, marginRight: 4 }}>1</sup>
                 Counts toward your on-time payment record.
               </div>
             </div>

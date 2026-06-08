@@ -225,29 +225,6 @@ export function R3NextTier() {
         </div>
       </div>
 
-      <div
-        style={{
-          marginTop: 'auto',
-          fontFamily: F.text,
-          fontSize: 12,
-          color: T.stone,
-          lineHeight: 1.5,
-        }}
-      >
-        Repaying on time and connecting two more proof sources would close the gap.
-      </div>
-
-      <div
-        style={{
-          fontFamily: F.mono,
-          fontSize: 9,
-          color: T.stoneSoft,
-          letterSpacing: '0.06em',
-          textTransform: 'uppercase',
-        }}
-      >
-        R-03 · next tier headroom
-      </div>
     </div>
   );
 }

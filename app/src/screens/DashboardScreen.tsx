@@ -1,5 +1,7 @@
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F, type LoanStatus } from '@/tokens';
+import type { Loan } from '@/data/types';
 import {
   Chrome,
   GhostBtn,
@@ -10,10 +12,36 @@ import {
   Stat,
   StatusBadge,
 } from '@/components';
-import { ALL_LOANS, FEATURED_LOAN, LATE_LOAN, REPUTATION } from '@/data/fixtures';
+import { ALL_LOANS, REPUTATION } from '@/data/fixtures';
+import { fetchActiveLoans } from '@/data/loans';
+import { useAztec } from '@/aztec/AztecProvider';
 
 export function DashboardScreen() {
   const nav = useNavigate();
+  const { accounts, lending } = useAztec();
+  // The borrower's real loans, read from the lending contract (null while loading). Falls back to
+  // the seeded fixtures until the borrower has drawn any, and on read error.
+  const [realLoans, setRealLoans] = useState<Loan[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchActiveLoans(lending, accounts.borrower.address)
+      .then((ls) => !cancelled && setRealLoans(ls))
+      .catch((e) => {
+        console.warn('[dashboard] failed to read loans:', (e as Error).message);
+        if (!cancelled) setRealLoans(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts]);
+  const loans = realLoans && realLoans.length > 0 ? realLoans : ALL_LOANS;
+
+  // The featured ("Active loans") box shows whichever loan the user picks from the All loans list,
+  // defaulting to the first.
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = loans.find((l) => l.id === selectedId) ?? loans[0];
+  // Active = not yet settled (excludes paid + defaulted).
+  const activeCount = loans.filter((l) => l.status !== 'paid' && l.status !== 'default').length;
   return (
     <Chrome tab="UNRUGD — your loans" url="unrugd.xyz/loans" navActive="loans">
       <div
@@ -25,9 +53,9 @@ export function DashboardScreen() {
           position: 'relative',
         }}
       >
-        <div style={{ display: 'grid', gridTemplateColumns: '1.6fr 1fr', gap: 26 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 26, alignItems: 'start' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <SectionOpener label="Active loans · 2" />
+            <SectionOpener label={`Active loans · ${activeCount}`} />
 
             <div style={{ border: `1px solid ${T.text}`, padding: 18, background: T.cardBg }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -41,7 +69,7 @@ export function DashboardScreen() {
                       textTransform: 'uppercase',
                     }}
                   >
-                    №{FEATURED_LOAN.id} · {FEATURED_LOAN.label}
+                    №{selected.id} · {selected.label}
                   </div>
                   <div
                     style={{
@@ -54,10 +82,10 @@ export function DashboardScreen() {
                       color: T.text,
                     }}
                   >
-                    ${FEATURED_LOAN.principal.toLocaleString()}
+                    ${selected.principal.toLocaleString()}
                   </div>
                 </div>
-                <StatusBadge status="on-track" />
+                <StatusBadge status={selected.status as LoanStatus} />
               </div>
               <div
                 style={{
@@ -67,62 +95,17 @@ export function DashboardScreen() {
                   gap: 18,
                 }}
               >
-                <Stat label="paid" value={`$${FEATURED_LOAN.paidAmount.toLocaleString()}`} sub={`${FEATURED_LOAN.paymentsMade} of ${FEATURED_LOAN.paymentsTotal}`} />
-                <Stat label="remaining" value={`$${FEATURED_LOAN.remaining.toLocaleString()}`} />
-                <Stat label="next" value="Jun 16" sub={`$${FEATURED_LOAN.monthlyPayment.toFixed(2)}`} />
-                <Stat label="rate" value={`${FEATURED_LOAN.rate}%`} sub="fixed" />
+                <Stat label="paid" value={`$${selected.paidAmount.toLocaleString()}`} sub={`${selected.paymentsMade} of ${selected.paymentsTotal}`} />
+                <Stat label="remaining" value={`$${selected.remaining.toLocaleString()}`} />
+                <Stat label="next" value={selected.nextDueDate ? selected.nextDueDate.split(',')[0] : '—'} sub={`$${selected.monthlyPayment.toFixed(2)}`} />
+                <Stat label="rate" value={`${selected.rate}%`} sub="fixed" />
               </div>
               <div style={{ marginTop: 14 }}>
-                <ProgressDiamonds total={FEATURED_LOAN.paymentsTotal} paid={FEATURED_LOAN.paymentsMade} />
+                <ProgressDiamonds total={selected.paymentsTotal} paid={selected.paymentsMade} />
               </div>
               <div style={{ marginTop: 16 }}>
-                <PrimaryBtn onClick={() => nav(`/loans/${FEATURED_LOAN.id}/pay`)}>Pay now</PrimaryBtn>
+                <PrimaryBtn onClick={() => nav(`/loans/${selected.id}/pay`)}>Pay now</PrimaryBtn>
               </div>
-            </div>
-
-            <div
-              style={{
-                border: `1px solid ${T.alert}`,
-                padding: 14,
-                background: T.cardBg,
-                display: 'grid',
-                gridTemplateColumns: '1.4fr 1fr 1fr auto',
-                gap: 14,
-                alignItems: 'center',
-              }}
-            >
-              <div>
-                <div
-                  style={{
-                    fontFamily: F.mono,
-                    fontSize: 10,
-                    color: T.stone,
-                    letterSpacing: '0.10em',
-                    textTransform: 'uppercase',
-                  }}
-                >
-                  №{LATE_LOAN.id} · {LATE_LOAN.label}
-                </div>
-                <div
-                  style={{
-                    fontFamily: F.serif,
-                    fontSize: 24,
-                    fontWeight: 300,
-                    letterSpacing: '-0.03em',
-                    lineHeight: 1,
-                    marginTop: 4,
-                    color: T.text,
-                  }}
-                >
-                  ${LATE_LOAN.principal.toLocaleString()}
-                </div>
-                <div style={{ marginTop: 6 }}>
-                  <StatusBadge status="late" sub="4 days" size="sm" />
-                </div>
-              </div>
-              <Stat label="overdue" value={`$${LATE_LOAN.overdueAmount}`} sub={`${LATE_LOAN.overdueMissedDate} missed`} />
-              <Stat label="grace" value={`${LATE_LOAN.graceRemainingDays} days`} sub="rep untouched" />
-              <PrimaryBtn onClick={() => nav(`/loans/${LATE_LOAN.id}/pay`)}>Pay overdue</PrimaryBtn>
             </div>
           </div>
 
@@ -132,7 +115,7 @@ export function DashboardScreen() {
               <span
                 style={{
                   fontFamily: F.serif,
-                  fontSize: 48,
+                  fontSize: 36,
                   fontWeight: 300,
                   letterSpacing: '-0.04em',
                   lineHeight: 1,
@@ -176,12 +159,13 @@ export function DashboardScreen() {
         <div>
           <SectionOpener label="All loans" />
           <div style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
-            {ALL_LOANS.map((l) => {
+            {loans.map((l) => {
               const sub: string | undefined =
                 l.status === 'late' ? '4 days' : l.status === 'default' ? l.defaultedOn : undefined;
               return (
                 <div
                   key={l.id}
+                  onClick={() => setSelectedId(l.id)}
                   style={{
                     display: 'grid',
                     gridTemplateColumns: '90px 1.4fr 1fr 70px 70px 160px',
@@ -190,6 +174,8 @@ export function DashboardScreen() {
                     fontSize: 13,
                     alignItems: 'center',
                     fontFamily: F.text,
+                    cursor: 'pointer',
+                    background: l.id === selected.id ? T.statusBg : 'transparent',
                   }}
                 >
                   <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone }}>№{l.id}</span>

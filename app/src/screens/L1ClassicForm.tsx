@@ -124,7 +124,6 @@ export function L1ClassicForm() {
               label="Name this loan (optional)"
               value={name}
               onChange={(v) => updateLoanDraft({ name: v })}
-              placeholder="Studio runway, Q3"
               sub="Shows up in your dashboard. Never seen by lenders."
             />
           </div>

@@ -1,0 +1,121 @@
+/* Read the borrower's active loans from the lending contract and map them into the UI `Loan` shape.
+ *
+ * Loans live as private `LoanNote`s; we read them via the contract's `get_active_loans` utility
+ * getter (runs in the PXE over the wallet's discovered notes). The human label isn't
+ * on-chain, so it's pulled from browser state (loanLabels) keyed by loan_id, and the derived
+ * per-payment figures come from the JS mirror of `compute_schedule`.
+ */
+
+import type { LendingContract } from '@/aztec/artifacts/Lending';
+import type { AztecAddress } from '@aztec/aztec.js/addresses';
+import type { LoanStatus } from '@/tokens';
+import type { Loan } from './types';
+import { computeSchedule } from './loanSchedule';
+import { getLoanLabel } from './loanLabels';
+
+// 30-day "month", matching the app's cadence math (L3 SECS_PER_CADENCE.Monthly).
+const MONTH_SECS = 2_592_000;
+
+// A LoanNote decoded from the contract (raw on-chain values).
+export interface RawLoan {
+  loanIdHex: string; // canonical 0x id — keys the label map
+  principal: bigint;
+  aprInBps: bigint;
+  durationSecs: bigint;
+  freqSecs: bigint;
+  paymentsMade: number;
+  startTs: bigint;
+  loanStatus: number;
+}
+
+const toBig = (x: unknown): bigint => {
+  if (typeof x === 'bigint') return x;
+  if (typeof x === 'number') return BigInt(Math.trunc(x));
+  const v = x as { toBigInt?: () => bigint };
+  if (v && typeof v.toBigInt === 'function') return v.toBigInt();
+  return BigInt(String(x));
+};
+const toHex = (x: unknown): string => `0x${toBig(x).toString(16)}`;
+
+// Call the lending `get_active_loans` utility getter and decode the returned BoundedVec<LoanNote>.
+export async function fetchLoanNotes(lending: LendingContract, owner: AztecAddress): Promise<RawLoan[]> {
+  const sim = await lending.methods.get_active_loans(owner).simulate({ from: owner });
+  const result = (sim as { result?: unknown }).result ?? sim;
+  // BoundedVec<LoanNote, N> decodes as { storage, len }; defensively also accept a bare array.
+  const bv = result as { storage?: unknown[]; len?: unknown };
+  const items: unknown[] = Array.isArray(result) ? result : (bv.storage ?? []);
+  const len = bv.len !== undefined ? Number(toBig(bv.len)) : items.length;
+
+  const out: RawLoan[] = [];
+  for (let i = 0; i < len && i < items.length; i++) {
+    const n = items[i] as Record<string, unknown>;
+    // Skip zero-padding slots: a BoundedVec's backing array is fixed-size, and a real loan_id is a
+    // poseidon hash (never 0), so a 0 id means an empty slot (guards the bare-array decode path).
+    if (toBig(n.loan_id) === 0n) continue;
+    const terms = n.loan_terms as Record<string, unknown>;
+    out.push({
+      loanIdHex: toHex(n.loan_id),
+      principal: toBig(terms.principal),
+      aprInBps: toBig(terms.apr_in_bps),
+      durationSecs: toBig(terms.loan_duration_in_secs),
+      freqSecs: toBig(terms.payment_freq_in_secs),
+      paymentsMade: Number(toBig(n.current_payment_count)),
+      startTs: toBig(n.starting_timestamp),
+      loanStatus: Number(toBig(n.loan_status)),
+    });
+  }
+  return out;
+}
+
+const fmtDate = (unixSecs: bigint): string =>
+  unixSecs <= 0n
+    ? ''
+    : new Date(Number(unixSecs) * 1000).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+
+// Map a decoded LoanNote into the UI `Loan` (derives the schedule + pulls the browser-stored label).
+export function toLoan(r: RawLoan): Loan {
+  const sched = computeSchedule({
+    principal: r.principal,
+    aprInBps: r.aprInBps,
+    durationSecs: r.durationSecs,
+    freqSecs: r.freqSecs,
+  });
+  const principal = Number(r.principal);
+  const paymentsTotal = Number(sched.numberOfPayments);
+  // paid/remaining are principal-based (so paid + remaining = principal, matching the UI).
+  const paidAmount = Number(sched.principalPerRepayment) * r.paymentsMade;
+  const remaining = Math.max(0, principal - paidAmount);
+  const settled = paymentsTotal > 0 && r.paymentsMade >= paymentsTotal;
+  const nextDue = settled ? 0n : r.startTs + BigInt(r.paymentsMade + 1) * r.freqSecs;
+  const status: LoanStatus = settled ? 'paid' : r.loanStatus === 0 ? 'on-track' : 'late';
+
+  return {
+    id: `L-${r.loanIdHex.slice(-6).toUpperCase()}`,
+    label: getLoanLabel(r.loanIdHex) ?? 'Untitled loan',
+    principal,
+    remaining,
+    paidAmount,
+    rate: Number(r.aprInBps) / 100,
+    termMonths: Math.max(1, Math.round(Number(r.durationSecs) / MONTH_SECS)),
+    monthlyPayment: Number(sched.repaymentAmount),
+    paymentsMade: r.paymentsMade,
+    paymentsTotal,
+    nextDueDate: fmtDate(nextDue),
+    finalPaymentDate: fmtDate(r.startTs + sched.numberOfPayments * r.freqSecs),
+    status,
+  };
+}
+
+// The borrower's active loans, mapped for the dashboard.
+export async function fetchActiveLoans(lending: LendingContract, owner: AztecAddress): Promise<Loan[]> {
+  return (await fetchLoanNotes(lending, owner)).map(toLoan);
+}
+
+// Set of canonical loan_id hexes — used to detect the newly-created loan after a draw-down.
+export async function activeLoanIdSet(lending: LendingContract, owner: AztecAddress): Promise<Set<string>> {
+  return new Set((await fetchLoanNotes(lending, owner)).map((n) => n.loanIdHex));
+}

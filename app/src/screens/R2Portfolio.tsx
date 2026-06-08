@@ -81,18 +81,6 @@ export function R2Portfolio() {
           </div>
         ))}
       </div>
-      <div
-        style={{
-          marginTop: 'auto',
-          fontFamily: F.mono,
-          fontSize: 9,
-          color: T.stoneSoft,
-          letterSpacing: '0.06em',
-          textTransform: 'uppercase',
-        }}
-      >
-        R-02 · portfolio metaphor: diversify to grow
-      </div>
     </div>
   );
 }

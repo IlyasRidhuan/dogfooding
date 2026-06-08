@@ -5,21 +5,31 @@ pub contract Lending {
     use vault_contract::Vault;
 
     use aztec::macros::{
-        functions::{external, initializer, internal},
+        functions::{external, initializer, internal, only_self},
         notes::note,
         storage::storage,
     };
     use aztec::messages::message_delivery::MessageDelivery;
-    use aztec::note::{note_getter_options::NoteGetterOptions, note_interface::NoteProperties};
+    use aztec::note::{
+        constants::MAX_NOTES_PER_PAGE, note_getter_options::NoteGetterOptions,
+        note_interface::NoteProperties, note_viewer_options::NoteViewerOptions,
+    };
     use aztec::protocol::{
         address::AztecAddress,
         hash::poseidon2_hash,
         traits::{Deserialize, Packable, Serialize},
     };
-    use aztec::state_vars::{Owned, PrivateMutable, PrivateSet, PublicImmutable};
+    use aztec::state_vars::{Map, Owned, PrivateMutable, PrivateSet, PublicImmutable, PublicMutable};
     use aztec::utils::comparison::Comparator;
 
     global SECS_PER_YEAR: u128 = 31_536_000; // 365 days
+    // Loan statuses
+    global GOOD_STANDING: u8 = 0;
+    global CLOSED: u8 = 1;
+    global LATE: u8 = 2;
+    global CURED: u8 = 3;
+    global DEFAULT: u8 = 4;
+    global DEFAULT_GRACE_SECS: u64 = 30 * 86_400; // overdue past the due date this long -> default-able
 
     #[derive(Eq, Packable, Serialize, Deserialize)]
     pub struct LoanTerms {
@@ -30,7 +40,7 @@ pub contract Lending {
     }
 
     // Don't add anymore fields here as we are at the limit of 8 for a note
-    #[derive(Eq, Packable)]
+    #[derive(Eq, Packable, Serialize, Deserialize)]
     #[note]
     pub struct LoanNote {
         loan_id: Field,
@@ -71,6 +81,14 @@ pub contract Lending {
         loan_status: u8,
     }
 
+    #[derive(Eq, Packable)]
+    pub struct LoanStatusPublic {
+        // When the next payment is due
+        next_heartbeat_ts: u64,
+        /// GOOD_STANDING / LATE
+        loan_status: u8,
+    }
+
     #[storage]
     struct Storage<Context> {
         active_loans: Owned<PrivateSet<LoanNote, Context>, Context>,
@@ -79,6 +97,8 @@ pub contract Lending {
 
         // Public
         //minimum_reputation: PublicMutable<u64, Context>,
+        // This is temporary because it's leaky but a nicer private solution needs private shared state
+        loan_status: Map<Field, PublicMutable<LoanStatusPublic, Context>, Context>,
 
         // Public Immutables
         vault_contract: PublicImmutable<AztecAddress, Context>,
@@ -89,6 +109,57 @@ pub contract Lending {
     fn constructor(vault: AztecAddress) {
         assert(!vault.is_zero(), "vault cannot be zero");
         self.storage.vault_contract.initialize(vault);
+    }
+
+    #[external("public")]
+    #[only_self]
+    fn set_loan_status(loan_id: Field, next_heartbeat_ts: u64) {
+        self.storage.loan_status.at(loan_id).write(
+            LoanStatusPublic { next_heartbeat_ts, loan_status: GOOD_STANDING },
+        )
+    }
+
+    #[external("public")]
+    #[only_self]
+    fn update_loan_status(loan_id: Field, next_heartbeat_ts: u64, closed: bool) {
+        let mut s = self.storage.loan_status.at(loan_id).read();
+        if closed {
+            s.loan_status = CLOSED;
+        } else {
+            // If the loan_status was late, we dont go back to GOOD_STANDING, insteade it's just CURED
+            if s.loan_status == LATE {
+                s.loan_status = CURED;
+            } else {
+                s.loan_status = GOOD_STANDING;
+            }
+            s.next_heartbeat_ts = next_heartbeat_ts;
+        }
+        self.storage.loan_status.at(loan_id).write(s);
+    }
+
+    #[external("public")]
+    fn mark_loan_late(loan_id: Field) {
+        let mut s = self.storage.loan_status.at(loan_id).read();
+        assert(s.next_heartbeat_ts != 0, "unknown loan");
+        assert(s.loan_status == GOOD_STANDING, "not markable");
+        assert(self.context.timestamp() > s.next_heartbeat_ts, "not overdue yet");
+        s.loan_status = LATE;
+        self.storage.loan_status.at(loan_id).write(s);
+    }
+
+    #[external("public")]
+    fn mark_default(loan_id: Field) {
+        let mut s = self.storage.loan_status.at(loan_id).read();
+        assert(s.next_heartbeat_ts != 0, "unknown loan");
+        let active = (s.loan_status == GOOD_STANDING) | (s.loan_status == LATE);
+        assert(active, "not markable");
+        assert(
+            self.context.timestamp() > s.next_heartbeat_ts + DEFAULT_GRACE_SECS,
+            "not in default yet",
+        );
+        s.loan_status = DEFAULT;
+        self.storage.loan_status.at(loan_id).write(s);
+        // NOTE: pool write-down deliberately omitted for now (we're only identifying the default).
     }
 
     #[external("private")]
@@ -157,6 +228,11 @@ pub contract Lending {
         // Call the token contract to send from the public pool balance to the private user account
         let vault_addr = self.storage.vault_contract.read();
         self.call(Vault::at(vault_addr).disburse_loan(owner, loan_terms.principal));
+
+        // Finally update the public loan status (LEAKY)
+        let next_heartbeat_ts =
+            self.context.get_anchor_block_header().timestamp() + loan_terms.payment_freq_in_secs;
+        self.enqueue_self.set_loan_status(loan_id, next_heartbeat_ts)
     }
 
     #[external("private")]
@@ -202,6 +278,7 @@ pub contract Lending {
             self.storage.repayment_receipts.at(owner).insert(new_note).deliver(
                 MessageDelivery.ONCHAIN_CONSTRAINED,
             );
+            self.enqueue_self.update_loan_status(loan_id, 0, true);
             // The amount to pay to finalise the loan is subtle, needs to absorb any dust remainder
             schedule.total_owed - schedule.repayment_amount * (note.current_payment_count as u128)
         } else {
@@ -216,6 +293,10 @@ pub contract Lending {
             self.storage.active_loans.at(owner).insert(new_note).deliver(
                 MessageDelivery.ONCHAIN_CONSTRAINED,
             );
+            // + 2 because current_payment_count is before this increment, so after this payment count is + 1 and the next payment is due at +2
+            let next_due = note.starting_timestamp
+                + ((note.current_payment_count as u64) + 2) * note.loan_terms.payment_freq_in_secs;
+            self.enqueue_self.update_loan_status(loan_id, next_due, false);
             schedule.repayment_amount
         };
 
@@ -227,6 +308,16 @@ pub contract Lending {
             schedule.principal_per_repayment,
             nonce,
         ));
+    }
+
+    /// Read the caller's active loans off-chain, via the PXE's discovered notes (utility, not a tx).
+    /// The label for each loan lives in browser state (loanLabels), keyed by loan_id, since the
+    /// LoanNote has no spare field for one.
+    #[external("utility")]
+    unconstrained fn get_active_loans(
+        owner: AztecAddress,
+    ) -> BoundedVec<LoanNote, MAX_NOTES_PER_PAGE> {
+        self.storage.active_loans.at(owner).view_notes(NoteViewerOptions::new())
     }
 
     /// Derive the repayment schedule from loan terms. Pure + deterministic, so

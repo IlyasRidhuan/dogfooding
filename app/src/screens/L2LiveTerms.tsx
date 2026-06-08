@@ -294,7 +294,6 @@ export function L2LiveTerms() {
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
             <PrimaryBtn onClick={() => nav('/borrow/confirm')}>Sign &amp; receive funds</PrimaryBtn>
-            <GhostBtn>Save quote</GhostBtn>
           </div>
         </div>
       </div>

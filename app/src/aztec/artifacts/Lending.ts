@@ -95,7 +95,7 @@ export class LendingContract extends ContractBase {
   }
   
 
-  public static get storage(): ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'vault_contract'> {
+  public static get storage(): ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'loan_status' | 'vault_contract'> {
       return {
         active_loans: {
       slot: new Fr(1n),
@@ -106,10 +106,13 @@ credit_lines: {
 repayment_receipts: {
       slot: new Fr(3n),
     },
-vault_contract: {
+loan_status: {
       slot: new Fr(4n),
+    },
+vault_contract: {
+      slot: new Fr(5n),
     }
-      } as ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'vault_contract'>;
+      } as ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'loan_status' | 'vault_contract'>;
     }
     
 
@@ -121,6 +124,15 @@ vault_contract: {
 
     /** draw_down(owner_id: field, loan_terms: struct) */
     draw_down: ((owner_id: FieldLike, loan_terms: { principal: (bigint | number), apr_in_bps: (bigint | number), loan_duration_in_secs: (bigint | number), payment_freq_in_secs: (bigint | number) }) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** get_active_loans(owner: struct) */
+    get_active_loans: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** mark_default(loan_id: field) */
+    mark_default: ((loan_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** mark_loan_late(loan_id: field) */
+    mark_loan_late: ((loan_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

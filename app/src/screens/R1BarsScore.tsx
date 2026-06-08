@@ -72,18 +72,6 @@ export function R1BarsScore() {
           </div>
         ))}
       </div>
-      <div
-        style={{
-          marginTop: 'auto',
-          fontFamily: F.mono,
-          fontSize: 9,
-          color: T.stoneSoft,
-          letterSpacing: '0.06em',
-          textTransform: 'uppercase',
-        }}
-      >
-        R-01 · familiar credit-score look
-      </div>
     </div>
   );
 }
