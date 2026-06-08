@@ -1,0 +1,15 @@
+{
+  "name": "tier-tree",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.ts"
+  },
+  "dependencies": {
+    "@aztec/foundation": "4.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}

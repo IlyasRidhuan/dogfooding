@@ -13,9 +13,8 @@ Config + secrets live in `.env` (gitignored; see `.env.example`). For Plaid, aut
 POST **body** (`client_id` + `secret` + `access_token`), referenced as `${VAR}` in `POST_BODY`.
 
 ```sh
-npm install
+yarn install
 node tls_attestor.ts                  # real TLS POST to Plaid -> Prover.toml (tier_100)
-cp Prover.toml ../plaid_credit_check/tier_100/Prover.toml
 (cd ../plaid_credit_check/tier_100 && aztec-nargo execute witness)   # witness solves on real data
 ```
 

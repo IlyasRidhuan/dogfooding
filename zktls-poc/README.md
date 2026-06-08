@@ -9,8 +9,9 @@ authorizes those VK hashes, so which tier a holder used stays hidden. The name c
 exposed so it can later be matched against a zkPassport-provided name.
 
 Ported from [primus-labs/zktls-verification-noir](https://github.com/primus-labs/zktls-verification-noir)
-+ [hashcloak/zktls_aztec_demo](https://github.com/hashcloak/zktls_aztec_demo) (which target
-`4.2.0-aztecnr-rc.2`) to the **4.3.0 / nargo 1.0.0-beta.21** toolchain.
+
+- [hashcloak/zktls_aztec_demo](https://github.com/hashcloak/zktls_aztec_demo) (which target
+  `4.2.0-aztecnr-rc.2`) to the **4.3.0 / nargo 1.0.0-beta.21** toolchain.
 
 ## Layout
 
@@ -23,17 +24,17 @@ zktls-poc/
 
 ## Status
 
-| Piece | State |
-|---|---|
-| `primus_att_verifier_lib` (hash + commitment paths) on 4.3.0 | ✅ compiles |
-| `plaid_credit_check` tier circuits (workspace; one VK per threshold) | ✅ all 3 compile, **~75,825 gates** each (`aztec-bb gates`) |
-| Witness solved (ECDSA + URL + sha256 + threshold + name commitment) | ✅ `aztec-nargo execute` (tier_100 over live Plaid data) |
-| Proof generated + natively verified | ✅ `aztec-bb` — "Proof verified successfully" |
-| Public inputs | ✅ proof **500**, vk **115**, public_inputs **3** = `[owner_id, min_credit_limit, name_commitment]` (tier_100 → `[1, 100, …]`) |
-| `vk_hash` per tier (the tier leaves) | tier_100 `0x10f76272…6ff3`, tier_1000 `0x16fe1b5c…6fe2`, tier_10000 `0x19eb6b80…6c6b` |
-| Live TLS source (`tls-attestor/`) | ✅ real POST to `sandbox.plaid.com/identity/get`; attests personal credit-card `balances.limit` + owner name (targets `tier_100`) |
-| Contract interface | ✅ `reputation.verify_attestation` takes `[Field;3]` and authorizes tiers by `vk_hash` via a Merkle root (tier stays hidden) |
-| In-Aztec recursive verify (sandbox tx) | ⛔ deferred (planned) |
+| Piece                                                                | State                                                                                                                             |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `primus_att_verifier_lib` (hash + commitment paths) on 4.3.0         | ✅ compiles                                                                                                                       |
+| `plaid_credit_check` tier circuits (workspace; one VK per threshold) | ✅ all 3 compile, **~83,863 gates** each (`aztec-bb gates`)                                                                       |
+| Witness solved (ECDSA + URL + sha256 + threshold + name commitment)  | ✅ `aztec-nargo execute` (tier_100 over live Plaid data)                                                                          |
+| Proof generated + natively verified                                  | ✅ `aztec-bb` — "Proof verified successfully"                                                                                     |
+| Public inputs                                                        | ✅ proof **500**, vk **115**, public_inputs **3** = `[owner_id, min_credit_limit, name_commitment]` (tier_100 → `[1, 100, …]`)    |
+| `vk_hash` per tier (the tier leaves)                                 | tier_100 `0x09d5e3cf…0142`, tier_1000 `0x200b314c…9951`, tier_10000 `0x122a1f18…8619`                                             |
+| Live TLS source (`tls-attestor/`)                                    | ✅ real POST to `sandbox.plaid.com/identity/get`; attests personal credit-card `balances.limit` + owner name (targets `tier_100`) |
+| Contract interface                                                   | ✅ `reputation.verify_attestation` takes `[Field;3]` and authorizes tiers by `vk_hash` via a Merkle root (tier stays hidden)      |
+| In-Aztec recursive verify (sandbox tx)                               | ⛔ deferred (planned)                                                                                                             |
 
 ## Why a port (not the upstream demo)
 
@@ -92,6 +93,7 @@ aztec-bb prove   -t noir-recursive -b target/plaid_credit_check_100.json \
                  -w target/witness.gz -k target/vk -o ./out --output_format json
 aztec-bb verify  -t noir-recursive -p out/proof -k target/vk -i out/public_inputs
 ```
+
 Result: proof.json = 500 fields, vk.json = 115 fields, public_inputs = `[1, 100, name_commitment]`;
 native verify says "Proof verified successfully".
 
@@ -99,12 +101,13 @@ native verify says "Proof verified successfully".
 
 Measure the **contract** with `aztec profile gates` (counts the ClientIVC-folded cost), NOT
 `aztec-bb gates` on a standalone bin (which builds a flat one-shot recursive verifier):
-- `reputation.verify_attestation` (recursive verify) = **46,426 gates** — measured with the
-  `[Field;2]` interface; re-profile after widening to `[Field;3]` (recursive-verify cost is
-  largely independent of the public-input count, so expect a similar figure).
+
+- `reputation.verify_attestation` (recursive verify) = **46,426 gates** — measured with the earlier
+  `[Field;2]` interface; the contract now uses `[Field;3]` but hasn't been re-profiled
+  (recursive-verify cost is largely independent of the public-input count, so expect a similar figure).
 
 So the on-chain verify is cheap (~46k) — the contract just folds the borrower's proof. The
-borrower pays the larger off-chain cost (~76k to prove `plaid_credit_check`). Both well under
+borrower pays the larger off-chain cost (~84k to prove `plaid_credit_check`). Both well under
 ~300k.
 
 ## Gotchas (recorded for the next person)
@@ -123,9 +126,6 @@ borrower pays the larger off-chain cost (~76k to prove `plaid_credit_check`). Bo
 - **Attestor trust + key pinning.** Soundness rests on the pinned attestor key being an
   independent attestor's (not the borrower's). Placeholder = G; pin a real registered key.
   If the key rotates, a hardcoded pin breaks → use an on-chain registry mirror.
-- **Soundness gap in the ported lib:** `verify_attestation_hashing` verifies the signature over
-  `hash` and separately checks `sha256(contents)==data_hashes`, but does NOT bind `data_hashes`
-  into the signed `hash`. For production the signed message must commit to the data hashes.
 - **Partial identity binding:** `name_commitment` (Poseidon2 of the attested holder name) is now
   exposed as `public_inputs[2]` for a FUTURE zkPassport match — but (a) it is not yet checked
   against any zkPassport proof, and (b) nothing ties the attested name or `owner_id` to the actual
@@ -135,8 +135,8 @@ borrower pays the larger off-chain cost (~76k to prove `plaid_credit_check`). Bo
 
 ## Next step (deferred)
 
-The sound, end-to-end recursive verify: start the Aztec sandbox, deploy a contract that calls
-`verify_honk_proof` (a minimal verifier, or `reputation.verify_attestation` — which would first
-need an `authorized_sources` setter **and** its `public_inputs` widened `[Field;2]`→`[Field;3]`),
-feed the generated proof via aztec.js, and confirm the tx succeeds for the valid proof and fails
-for a tampered one.
+The mechanism is now implemented: `reputation.verify_attestation` takes `[Field;3]` and authorizes
+tiers via a `tier_root` Merkle root (admin-scheduled with `set_tier_root`), and the app submits
+`new_attestation` with the generated proof via aztec.js. What remains deferred is confirming the
+sound, end-to-end recursive verify on a live sandbox: that the tx succeeds for a valid proof and
+fails for a tampered one (so far the wiring + tier-membership have been checked, not a full proving run).

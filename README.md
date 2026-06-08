@@ -51,10 +51,10 @@ Notes:
 
 ```bash
 cd app
-npm install
-npm run dev          # http://localhost:5173
-npm run typecheck
-npm run build
+yarn install
+yarn dev             # http://localhost:5173
+yarn typecheck
+yarn build
 ```
 
 On first load the app connects an embedded wallet (preset sandbox test accounts:

@@ -74,6 +74,22 @@ pub fn verify_attestation_hashing<let MAX_URL_LEN: u32, let N: u32, let MAX_CONT
     let allowed_url_matches = verify_sig_and_urls(
         public_key_x, public_key_y, hash, signature, request_urls, allowed_urls
     );
+
+    // Bind the signature to the attested data: the attestor signs sha256(data_hashes
+    // concatenated), so recompute that here and require it equals the signed `hash`. Combined
+    // with the sha256(contents)==data_hashes checks below, this chains
+    // signature -> hash -> data_hashes -> contents, so a prover cannot substitute the values.
+    let mut signed_preimage: [u8; N * 32] = [0; N * 32];
+    for i in 0..N {
+        for j in 0..32 {
+            signed_preimage[i * 32 + j] = data_hashes[i][j];
+        }
+    }
+    assert(
+        sha256_var(signed_preimage, N * 32) == hash,
+        "signed hash does not commit to the attested data",
+    );
+
     for i in 0..N {
         let computed = sha256_var(contents[i].storage(), contents[i].len() as u32);
         assert(computed == data_hashes[i]);

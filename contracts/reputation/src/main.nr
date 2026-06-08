@@ -3,11 +3,12 @@ mod reputation_note;
 
 #[aztec]
 pub contract Reputation {
-    use aztec::macros::{functions::{external, initializer, only_self}, storage::storage};
+    use aztec::macros::{functions::{external, initializer, only_self, view}, storage::storage};
     use aztec::messages::message_delivery::MessageDelivery;
     use aztec::note::{note_getter_options::NoteGetterOptions, note_interface::NoteProperties};
     use aztec::protocol::{
-        address::AztecAddress, hash::{poseidon2_hash, poseidon2_hash_with_separator},
+        address::AztecAddress,
+        hash::{poseidon2_hash, poseidon2_hash_with_separator},
     };
     use aztec::state_vars::{DelayedPublicMutable, Owned, PrivateSet, PublicImmutable};
     use aztec::utils::comparison::Comparator;
@@ -18,9 +19,14 @@ pub contract Reputation {
 
     // Domain separator for the per-(identity, source) genesis uniqueness nullifier.
     global UNIQUE_REP_SOURCE_DOM_SEP: Field = 0xc0ffee;
-    // Delay before a scheduled tier-root change takes effect; also the validity window for
-    // private reads of the root. 24h.
-    global TIER_ROOT_DELAY_S: u64 = 86400;
+    // Delay before a scheduled tier-root change takes effect; also the validity window for a
+    // private read of the root (constrains the tx's include_by_timestamp to anchor_block +
+    // this delay).
+    // The sandbox mines blocks on demand and advances chain time ~1 slot (~144s) per
+    // block, so:
+    // (a) this must exceed one slot or attestation txs can't be included, and
+    // (b) the root is effective once ceil(delay/slot) blocks are mined after set_tier_root.
+    global TIER_ROOT_DELAY_S: u64 = 300;
     // Depth of the authorized-tier Merkle tree (max 2^8 = 256 tiers).
     global TIER_TREE_DEPTH: u32 = 8;
 
@@ -30,7 +36,7 @@ pub contract Reputation {
         reputation_notes: Owned<PrivateSet<ReputationNote, Context>, Context>,
         // Root of the authorized-tier tree. Leaves = poseidon2([source_id, vk_hash, score]).
         // Public-write (admin, delayed) + private-read (membership), so the *set* of tiers is
-        // public/auditable but which tier a user proves is not.
+        // public/auditable and admin-updatable, but which tier a user proves is not.
         tier_root: DelayedPublicMutable<Field, TIER_ROOT_DELAY_S, Context>,
         // Admin allowed to schedule tier-root changes.
         admin: PublicImmutable<AztecAddress, Context>,
@@ -50,6 +56,13 @@ pub contract Reputation {
         self.storage.tier_root.schedule_value_change(new_root);
     }
 
+    // The currently-effective authorized-tier root. Exposed for observability.
+    #[external("public")]
+    #[view]
+    fn get_tier_root() -> Field {
+        self.storage.tier_root.get_current_value()
+    }
+
     // First attestation for (secret_reputation_id, reputation_source_id). Emits the genesis
     // uniqueness nullifier so the source can be attested only once; re-attest via replace.
     #[external("private")]
@@ -64,7 +77,7 @@ pub contract Reputation {
         leaf_index: Field,
         sibling_path: [Field; TIER_TREE_DEPTH],
     ) {
-        // Checks (tier membership + proof + subject binding)
+        // Checks (tier membership + proof + binding)
         self.call_self.verify_attestation(
             secret_reputation_id,
             reputation_source_id,
@@ -77,14 +90,13 @@ pub contract Reputation {
             sibling_path,
         );
 
-        // Genesis guard: deterministic per (identity, source). A second new_attestation collides.
+        // Genesis guard: deterministic per (identity, source). Repeated new_attestation calls collides.
         self.context.push_nullifier(compute_unique_source_nullifier(
             secret_reputation_id,
             reputation_source_id,
         ));
 
-        // Fully private note -- the score is set here in private and never emitted, so the
-        // specific tier within the source stays hidden.
+        // Fully private note
         let owner = self.msg_sender();
         self
             .storage
@@ -109,7 +121,7 @@ pub contract Reputation {
         leaf_index: Field,
         sibling_path: [Field; TIER_TREE_DEPTH],
     ) {
-        // Checks (tier membership + proof + subject binding)
+        // Checks (tier membership + proof + binding)
         self.call_self.verify_attestation(
             secret_reputation_id,
             reputation_source_id,
@@ -122,9 +134,11 @@ pub contract Reputation {
             sibling_path,
         );
 
-        // Consume the current attestation note for THIS identity + source, so we never
+        // Consume the current attestation note for this identity + source, so we never
         // consume a different one.
         let owner = self.msg_sender();
+
+        // We select on reputation_source_id and the secret_reputation_id
         let options = NoteGetterOptions::new()
             .select(
                 ReputationNote::properties().reputation_source_id,
@@ -148,8 +162,8 @@ pub contract Reputation {
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
     }
 
-    // Genesis uniqueness nullifier, keyed on the (secret) identity + source -- NOT the tier --
-    // so a source can be attested once while the specific tier stays hidden.
+    // Genesis uniqueness nullifier, keyed on the (secret) identity + source
+    // Excludes the tier id as we want mutual exclusivity across all tiers.
     #[contract_library_method]
     pub fn compute_unique_source_nullifier(
         secret_reputation_id: Field,
@@ -162,8 +176,7 @@ pub contract Reputation {
         )
     }
 
-    // Recompute a Merkle root from a leaf + sibling path (poseidon2 internal nodes). The
-    // off-chain tier tree must use the same hasher.
+    // Recompute a Merkle root from a leaf + sibling path (poseidon2 internal nodes).
     #[contract_library_method]
     fn merkle_root_from_path(
         leaf: Field,
@@ -183,8 +196,7 @@ pub contract Reputation {
         node
     }
 
-    // Shared checks. The structure of public_inputs is assumed to be
-    // [secret_reputation_id, <value>, name_commitment].
+    // The structure of public_inputs is assumed to be [secret_reputation_id, <value>, name_commitment].
     #[external("private")]
     #[only_self]
     fn verify_attestation(
@@ -198,7 +210,7 @@ pub contract Reputation {
         leaf_index: Field,
         sibling_path: [Field; TIER_TREE_DEPTH],
     ) {
-        // 1. Prove (source_id, vk_hash, score) is an authorized tier WITHOUT revealing which.
+        // 1. Prove (source_id, vk_hash, score) is an authorized tier without revealing which.
         //    The leaf binds the score and the vk to the source, so a low tier's proof can't
         //    claim a high tier's score. key_hash == vk_hash (BB guarantees key_hash = H(vk)).
         let leaf = poseidon2_hash([reputation_source_id as Field, key_hash, score as Field]);
@@ -218,5 +230,8 @@ pub contract Reputation {
             secret_reputation_id,
             "secret_reputation_id not attested by proof",
         );
+
+        // TODO: need to bind the name commitment to the value in zkpassport
+
     }
 }

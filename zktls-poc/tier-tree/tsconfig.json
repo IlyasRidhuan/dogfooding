@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    // Matches running `node build.ts` directly (Node 24 native TS type-stripping):
+    // NodeNext resolution, ESM, and erasable-only syntax.
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "es2023",
+    "lib": ["es2023"],
+    "types": ["node"],
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["build.ts"]
+}

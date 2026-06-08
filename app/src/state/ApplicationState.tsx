@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import type { TierWitness } from '@/data/plaid';
+import type { CreditProof } from '@/data/proveCredit';
 
 /* Light-weight in-memory state for the onboarding + application flow.
  * Persists source picks across O2 → O3 → O4 and the loan draft across L1 ↔ L2 → L3.
@@ -27,6 +29,19 @@ interface ApplicationState {
   togglePicked: (key: string) => void;
   setPicked: (keys: string[]) => void;
 
+  /** Broker session handle for a connected Plaid bank link (null until connected on O3).
+   *  The Plaid access_token stays on the broker; this is just the opaque handle. */
+  bankSessionId: string | null;
+  setBankSessionId: (id: string | null) => void;
+
+  /** Attested credit witness (name, limit, tier + proving inputs), fetched after connect. */
+  bankWitness: TierWitness | null;
+  setBankWitness: (w: TierWitness | null) => void;
+
+  /** The locally-generated UltraHonk proof for the bank credit tier (null until proven). */
+  bankProof: CreditProof | null;
+  setBankProof: (p: CreditProof | null) => void;
+
   loanDraft: LoanDraft;
   updateLoanDraft: (patch: Partial<LoanDraft>) => void;
 }
@@ -34,9 +49,10 @@ interface ApplicationState {
 const ApplicationStateContext = createContext<ApplicationState | null>(null);
 
 export function ApplicationStateProvider({ children }: { children: ReactNode }) {
-  const [pickedOptional, setPickedState] = useState<Set<string>>(
-    () => new Set(['credit', 'income'])
-  );
+  const [pickedOptional, setPickedState] = useState<Set<string>>(() => new Set(['bank']));
+  const [bankSessionId, setBankSessionId] = useState<string | null>(null);
+  const [bankWitness, setBankWitness] = useState<TierWitness | null>(null);
+  const [bankProof, setBankProof] = useState<CreditProof | null>(null);
   const [loanDraft, setLoanDraft] = useState<LoanDraft>(DEFAULT_DRAFT);
 
   const togglePicked = useCallback((key: string) => {
@@ -56,8 +72,20 @@ export function ApplicationStateProvider({ children }: { children: ReactNode }) 
   );
 
   const value = useMemo<ApplicationState>(
-    () => ({ pickedOptional, togglePicked, setPicked, loanDraft, updateLoanDraft }),
-    [pickedOptional, togglePicked, setPicked, loanDraft, updateLoanDraft]
+    () => ({
+      pickedOptional,
+      togglePicked,
+      setPicked,
+      bankSessionId,
+      setBankSessionId,
+      bankWitness,
+      setBankWitness,
+      bankProof,
+      setBankProof,
+      loanDraft,
+      updateLoanDraft,
+    }),
+    [pickedOptional, togglePicked, setPicked, bankSessionId, bankWitness, bankProof, loanDraft, updateLoanDraft]
   );
 
   return (

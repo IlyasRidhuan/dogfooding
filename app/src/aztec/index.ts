@@ -20,7 +20,10 @@ import { AztecAddress } from '@aztec/aztec.js/addresses';
 import { TokenContract } from './artifacts/Token';
 import { LendingContract } from './artifacts/Lending';
 import { VaultContract } from './artifacts/Vault';
+import { ReputationContract } from './artifacts/Reputation';
+import { Fr } from '@aztec/aztec.js/fields';
 import { AZTEC_NODE_URL } from './config';
+import tierTree from './tierTree.json';
 
 type TestAccount = Awaited<ReturnType<typeof getInitialTestAccountsData>>[number];
 
@@ -32,15 +35,19 @@ export interface AztecEnv {
   shares: TokenContract;
   vault: VaultContract;
   lending: LendingContract;
+  reputation: ReputationContract;
 }
 
-const ADDRESS_CACHE_KEY = 'unrugd.addresses.v1';
+// Bump when the deployed contracts change in a way that makes a cached address stale (e.g. the
+// reputation contract gained get_tier_root + a shorter tier-root delay) — forces a fresh deploy.
+const ADDRESS_CACHE_KEY = 'unrugd.addresses.v3';
 
 interface CachedAddresses {
   token: string;
   shares: string;
   vault: string;
   lending: string;
+  reputation: string;
 }
 
 function loadCachedAddresses(): CachedAddresses | null {
@@ -94,10 +101,11 @@ async function bootstrapAztec(): Promise<AztecEnv> {
       const shares = TokenContract.at(AztecAddress.fromString(cached.shares), wallet);
       const vault = VaultContract.at(AztecAddress.fromString(cached.vault), wallet);
       const lending = LendingContract.at(AztecAddress.fromString(cached.lending), wallet);
+      const reputation = ReputationContract.at(AztecAddress.fromString(cached.reputation), wallet);
       // Validity probe — a cheap public view. Throws if the sandbox restarted
-      // and these contracts no longer exist, in which case we redeploy.
+      // and these contracts no longer exist (or the ABI changed), in which case we redeploy.
       await vault.methods.asset().simulate({ from });
-      return { wallet, accounts, token, shares, vault, lending };
+      return { wallet, accounts, token, shares, vault, lending, reputation };
     } catch {
       clearCachedAddresses();
     }
@@ -125,10 +133,25 @@ async function bootstrapAztec(): Promise<AztecEnv> {
     18,
     vault.address, // minter = vault
   ).send({ from });
-  await vault.methods.set_shares_token(shares.address).send({ from });
+  // Reputation contract: admin deploys, then schedules the authorized-tier Merkle root (tier_100 /
+  // tier_1000 / tier_10000 — tree in zktls-poc/tier-tree; the root commits to each tier's
+  // (source_id, vk_hash, score) leaf).
+  //
+  // tier_root is a DelayedPublicMutable that takes effect TIER_ROOT_DELAY_S later, and the sandbox
+  // mines blocks on demand, advancing chain time ~1 slot (~144s) per block. So we schedule the root
+  // and then run the REMAINING deploy txs (deploy lending + the two vault config calls) AFTER it:
+  // those 3 blocks push chain time past the delay, making the root effective for the private
+  // membership read — without mining any *extra* blocks (extra blocks would race chain time ahead
+  // of wall-clock and break tx expiration). A later attestation then needs no block of its own.
+  const { contract: reputation } = await ReputationContract.deploy(wallet, admin.address).send({
+    from,
+  });
+  await reputation.methods.set_tier_root(Fr.fromString(tierTree.root)).send({ from });
 
-  // Lending contract, pointed at the vault.
+  // The 3 deploy txs that follow set_tier_root mine the 3 blocks (ceil(TIER_ROOT_DELAY_S / slot))
+  // needed for the tier root to become effective for private reads.
   const { contract: lending } = await LendingContract.deploy(wallet, vault.address).send({ from });
+  await vault.methods.set_shares_token(shares.address).send({ from });
   await vault.methods.set_lending_contract(lending.address).send({ from });
 
   saveCachedAddresses({
@@ -136,9 +159,10 @@ async function bootstrapAztec(): Promise<AztecEnv> {
     shares: shares.address.toString(),
     vault: vault.address.toString(),
     lending: lending.address.toString(),
+    reputation: reputation.address.toString(),
   });
 
-  return { wallet, accounts, token, shares, vault, lending };
+  return { wallet, accounts, token, shares, vault, lending, reputation };
 }
 
 /* Memoise so a remount / React StrictMode double-invoke doesn't boot twice. */

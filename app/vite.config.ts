@@ -34,12 +34,19 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5173,
-      // Cross-origin isolation: required for SharedArrayBuffer, used by bb.js
-      // for multithreaded proving.
-      headers: {
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-      },
+      // Cross-origin isolation (COOP/COEP) is DISABLED: a cross-origin-isolated page refuses
+      // to embed Plaid Link's cross-origin iframe ("cdn.plaid.com refused to connect"), and
+      // even COEP `credentialless` doesn't reliably let Link load. Trade-off: bb.js loses
+      // SharedArrayBuffer and proves SINGLE-THREADED (slower).
+      //
+      // To restore multithreaded proving, re-enable isolation AND move Plaid Link into a
+      // separate, non-isolated document (popup or nested same-origin iframe served without
+      // COEP) that postMessages the result back — so proving stays isolated, Link doesn't.
+      //
+      // headers: {
+      //   'Cross-Origin-Opener-Policy': 'same-origin',
+      //   'Cross-Origin-Embedder-Policy': 'require-corp',
+      // },
     },
     optimizeDeps: {
       // These packages load their wasm via `new URL('*.wasm', import.meta.url)`.

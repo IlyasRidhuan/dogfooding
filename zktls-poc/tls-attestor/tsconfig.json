@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    // Matches running the scripts directly with `node *.ts` (Node 24 native TS type-stripping):
+    // NodeNext resolution, ESM, erasable-only syntax.
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "es2023",
+    "lib": ["es2023"],
+    "types": ["node"],
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    // Scripts run via `node *.ts` and import siblings with explicit .ts extensions.
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["attest.ts", "extract.ts", "server.ts", "tls_attestor.ts"]
+}

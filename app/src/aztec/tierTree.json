@@ -1,0 +1,58 @@
+{
+  "sourceId": 10,
+  "depth": 8,
+  "root": "0x06535676805b39b85e87dafc9803f78b32eaa3873e8d6445c90f5810d506e2ad",
+  "tiers": [
+    {
+      "dir": "tier_100",
+      "threshold": 100,
+      "score": "10",
+      "vkHash": "0x09d5e3cf1c136d5916047f925dee43d989afef5cd7c07708b8d9b248fb0f0142",
+      "leafIndex": 0,
+      "siblingPath": [
+        "0x2674bb205315ca907a4c406e4e33d7c0d599be5fcbfad2ed4811f5a2c9af372f",
+        "0x114e6ced69c0e50179900420aab67610ad42d6edf87237c26cb5001424955bac",
+        "0x0e34ac2c09f45a503d2908bcb12f1cbae5fa4065759c88d501c097506a8b2290",
+        "0x21f9172d72fdcdafc312eee05cf5092980dda821da5b760a9fb8dbdf607c8a20",
+        "0x2373ea368857ec7af97e7b470d705848e2bf93ed7bef142a490f2119bcf82d8e",
+        "0x120157cfaaa49ce3da30f8b47879114977c24b266d58b0ac18b325d878aafddf",
+        "0x01c28fe1059ae0237b72334700697bdf465e03df03986fe05200cadeda66bd76",
+        "0x2d78ed82f93b61ba718b17c2dfe5b52375b4d37cbbed6f1fc98b47614b0cf21b"
+      ]
+    },
+    {
+      "dir": "tier_1000",
+      "threshold": 1000,
+      "score": "30",
+      "vkHash": "0x200b314c204c3772b815f5f70f9c5a41c50fa80d3356869f5ad2854807ed9951",
+      "leafIndex": 1,
+      "siblingPath": [
+        "0x079fc06a68d981ea2d07c5686f017079035f404aacde582ff33bb637b42e251b",
+        "0x114e6ced69c0e50179900420aab67610ad42d6edf87237c26cb5001424955bac",
+        "0x0e34ac2c09f45a503d2908bcb12f1cbae5fa4065759c88d501c097506a8b2290",
+        "0x21f9172d72fdcdafc312eee05cf5092980dda821da5b760a9fb8dbdf607c8a20",
+        "0x2373ea368857ec7af97e7b470d705848e2bf93ed7bef142a490f2119bcf82d8e",
+        "0x120157cfaaa49ce3da30f8b47879114977c24b266d58b0ac18b325d878aafddf",
+        "0x01c28fe1059ae0237b72334700697bdf465e03df03986fe05200cadeda66bd76",
+        "0x2d78ed82f93b61ba718b17c2dfe5b52375b4d37cbbed6f1fc98b47614b0cf21b"
+      ]
+    },
+    {
+      "dir": "tier_10000",
+      "threshold": 10000,
+      "score": "75",
+      "vkHash": "0x122a1f1896cae0806c3e54634572f4d5fd5f78189a330aab8a6ebd838b728619",
+      "leafIndex": 2,
+      "siblingPath": [
+        "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "0x07c1d3ae1284f29f29fcb61193b1ab105b3349696756f154dd33bdd73dc4df84",
+        "0x0e34ac2c09f45a503d2908bcb12f1cbae5fa4065759c88d501c097506a8b2290",
+        "0x21f9172d72fdcdafc312eee05cf5092980dda821da5b760a9fb8dbdf607c8a20",
+        "0x2373ea368857ec7af97e7b470d705848e2bf93ed7bef142a490f2119bcf82d8e",
+        "0x120157cfaaa49ce3da30f8b47879114977c24b266d58b0ac18b325d878aafddf",
+        "0x01c28fe1059ae0237b72334700697bdf465e03df03986fe05200cadeda66bd76",
+        "0x2d78ed82f93b61ba718b17c2dfe5b52375b4d37cbbed6f1fc98b47614b0cf21b"
+      ]
+    }
+  ]
+}

@@ -3,6 +3,9 @@ node_modules/
 .pnp
 .pnp.js
 
+# This repo uses yarn; never commit npm lockfiles
+package-lock.json
+
 # Build output
 dist/
 dist-ssr/
@@ -16,6 +19,10 @@ build/
 # (generated TS artifacts in app/src/aztec/artifacts ARE committed — not ignored)
 target/
 out/
+# Prover inputs are generated from the attestor witness (tls_attestor.ts) — not source.
+Prover.toml
+# `aztec codegen` incremental cache (artifact-hash memo) — regenerated, not source.
+codegenCache.json
 
 # Environment / secrets
 .env

@@ -15,3 +15,5 @@ export { Kpi } from './Kpi';
 export { TermKv } from './TermKv';
 export { Chip } from './Chip';
 export { ProvingModal, type ProvingModalProps } from './ProvingModal';
+export { PlaidConnectButton } from './PlaidConnect';
+export { BankProofInfoModal } from './BankProofInfoModal';
