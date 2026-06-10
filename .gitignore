@@ -42,3 +42,9 @@ pnpm-debug.log*
 .vscode/
 *.swp
 *~
+
+# captured witnesses
+**/witness.captured.json
+
+# blind-relay (zktls-poc/blind-relay): per-connection signed commitment output
+zktls-poc/blind-relay/commitments/

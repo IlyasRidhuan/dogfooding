@@ -17,3 +17,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </BrowserRouter>
   </React.StrictMode>
 );
+
+// Dev-only: expose the zktls_credit_attestation proving benchmark so it can be run from the console
+// (`await window.__proveCiphertext()`). Lazily loaded so the ~2MB circuit never ships to prod.
+if (import.meta.env.DEV) {
+  void import('./data/proveCiphertext').then((m) => {
+    (window as unknown as { __proveCiphertext?: unknown }).__proveCiphertext =
+      m.proveCiphertextAttestation;
+    console.log('[dev] window.__proveCiphertext(witness) ready — proves the zktls_credit_attestation circuit');
+  });
+}

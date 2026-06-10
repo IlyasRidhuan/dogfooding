@@ -4,9 +4,9 @@
 > Privacy-preserving lending: borrowers underwritten on reputation, lenders deposit into a
 > single USDC pool by buying shares.
 
-This is the production scaffold built from the Broadsheet hi-fi designs in
-`../broadsheet-*.jsx`. The visual layer is final; integrations are stubbed
-behind typed interfaces.
+The app is built from the Broadsheet hi-fi designs in `../broadsheet-*.jsx`. The
+visual layer is final; some external integrations are accessed behind typed
+interfaces.
 
 ## Stack
 

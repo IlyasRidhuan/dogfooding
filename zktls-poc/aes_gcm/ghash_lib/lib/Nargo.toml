@@ -1,0 +1,11 @@
+[package]
+name = "ghash"
+type = "lib"
+authors = ["UNRUGD zkTLS"]
+
+# GHASH (GCM authenticator over GF(2^128)) per NIST SP 800-38D / RFC 5288, optimized for
+# UltraHonk/bb. Second primitive for an in-ZK TLS 1.2 AES-128-GCM decryption circuit.
+# Public API: gmul(x,y), ghash(h, blocks, n_blocks), gadd(a,b). See src/lib.nr for the
+# bit-order / representation and bb-specific optimization notes. Consumers depend on this dir:
+#   ghash = { path = "../ghash_lib/lib" }
+[dependencies]

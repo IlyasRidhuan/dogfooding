@@ -17,31 +17,54 @@ import { Fr } from '@aztec/foundation/curves/bn254';
 import { poseidon2Hash } from '@aztec/foundation/crypto/poseidon';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
-const PLAID_TARGET = join(HERE, '..', 'plaid_credit_check', 'target');
+const PLAID_TARGET = join(HERE, '..', 'basic', 'plaid_credit_check', 'target');
+// The integrated AES-128-GCM / TLS 1.2 ciphertext-attestation circuit (real Plaid is TLS1.2-AES-GCM,
+// not TLS1.3-ChaCha). ~1,031,895 gates; changing the circuit changes the vk_hashes, so we re-derive here.
+const CIPHERTEXT_TARGET = join(HERE, '..', 'aes_gcm', 'zktls_credit_attestation', 'target');
 const OUT = join(HERE, '..', '..', 'app', 'src', 'aztec', 'tierTree.json');
 
 const SOURCE_ID = 10n; // Plaid credit-check reputation source (family) — public.
 const DEPTH = 8;
 
 // Per-tier reputation scores (placeholders — tune to taste).
+//
+// The authorized tier leaves are the `zktls_credit_attestation` (AES-128-GCM / TLS 1.2) circuit's
+// vk_hashes — a drop-in for `plaid_credit_check` (same 3 public inputs, same `noir-recursive`
+// flavor) with stronger trust (the attestor only signs a ciphertext commitment, never sees
+// plaintext). Derived via `aztec-bb write_vk -t noir-recursive` on
+// aes_gcm/zktls_credit_attestation/target/zktls_credit_attestation_{100,1000,10000}.json:
+//   tier_100   0x098325d6f3e687e53b2b762176de415539059bf4de29fb50f380b1378f493816
+//   tier_1000  0x1a4be207de107d8b9e6ba81ca717d4e08c9ca83e0973a4b0bcfe92d7703b13ef
+//   tier_10000 0x11f1892090a7982997762c5149b202eac568165be8f71d5e6665eb9eb5b67c68
+//
+// The root commits ONLY to these leaves, so the reputation contract accepts ONLY the in-ZK
+// AES-128-GCM decryption circuit. The cheaper `plaid_credit_check` circuits remain compiled (and
+// `vkHash` can still derive their hashes via PLAID_TARGET) but are not authorized; to also accept
+// them, add their entries to TIERS at the next free leaf indices and re-run.
+void PLAID_TARGET;
 const TIERS = [
-  { dir: 'tier_100', threshold: 100, bin: 'plaid_credit_check_100', score: 10n },
-  { dir: 'tier_1000', threshold: 1000, bin: 'plaid_credit_check_1000', score: 30n },
-  { dir: 'tier_10000', threshold: 10000, bin: 'plaid_credit_check_10000', score: 75n },
+  { dir: 'tier_100', threshold: 100, bin: 'zktls_credit_attestation_100', score: 10n, fromCiphertext: true },
+  { dir: 'tier_1000', threshold: 1000, bin: 'zktls_credit_attestation_1000', score: 30n, fromCiphertext: true },
+  { dir: 'tier_10000', threshold: 10000, bin: 'zktls_credit_attestation_10000', score: 75n, fromCiphertext: true },
 ];
 
-// Derive each tier's vk_hash from its compiled circuit so the tree matches the circuits.
-function vkHash(bin: string): Fr {
+// Derive each tier's vk_hash from its compiled circuit so the tree matches the circuits. The
+// ciphertext-attestation bins live in a different target dir; `fromCiphertext` selects it.
+function vkHash(bin: string, fromCiphertext = false): Fr {
+  const target = fromCiphertext ? CIPHERTEXT_TARGET : PLAID_TARGET;
   const out = mkdtempSync(join(tmpdir(), 'vk-'));
   execFileSync(
     'aztec-bb',
-    ['write_vk', '-t', 'noir-recursive', '-b', join(PLAID_TARGET, `${bin}.json`), '-o', out],
+    ['write_vk', '-t', 'noir-recursive', '-b', join(target, `${bin}.json`), '-o', out],
     { stdio: 'ignore' },
   );
   return Fr.fromBuffer(readFileSync(join(out, 'vk_hash')));
 }
 
-const tiers = TIERS.map((t) => ({ ...t, vk: vkHash(t.bin) }));
+const tiers = TIERS.map((t) => ({
+  ...t,
+  vk: vkHash(t.bin, (t as { fromCiphertext?: boolean }).fromCiphertext),
+}));
 
 // Leaves: poseidon2([source_id, vk_hash, score]); empty slots are 0.
 const leaves: Fr[] = new Array(1 << DEPTH).fill(new Fr(0n));

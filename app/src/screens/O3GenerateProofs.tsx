@@ -13,8 +13,13 @@ import {
   StepFooter,
 } from '@/components';
 import { PROOF_ROWS } from '@/data/fixtures';
-import { attest } from '@/data/plaid';
-import { proveCreditTier } from '@/data/proveCredit';
+import type { TierWitness } from '@/data/plaid';
+import { fetchCapturedWitness, type CaptureDisplay } from '@/data/captureWitness';
+import {
+  proveCiphertextInPage,
+  type CiphertextProof,
+  type CiphertextWitness,
+} from '@/data/proveCiphertext';
 import { saveBankAttestation, loadBankAttestation } from '@/data/proofStore';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useAztec } from '@/aztec/AztecProvider';
@@ -24,8 +29,34 @@ import tierTree from '@/aztec/tierTree.json';
 // Profiling options for the on-chain submission tx — enumerate circuits without proving.
 const SUBMIT_PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
 
-// plaid_credit_check tier circuit size (all tiers ~equal) — for the proving-modal gate display.
-const PLAID_PROOF_GATES = 83_863;
+// zktls_credit_attestation (in-ZK AEAD) tier circuit size, for the proving-modal gate display. The
+// reputation tier root authorizes only these vks.
+const ZKTLS_CREDIT_PROOF_GATES = 1_031_895;
+
+// Default tier intent on connect. The real limit/name come from the backend capture.
+const DEFAULT_TIER = 100;
+
+// Supplies the tier + display fields the O3 UI needs (gate, threshold, info modal). The proving
+// inputs (hash/signature/contents/...) are unused: the credit proof comes from the backend capture
+// (the backend tunnels the authenticated Plaid call through the key-blind relay). The holder name +
+// limit get filled in from the capture `display`.
+function connectedTierStub(tier: number): TierWitness {
+  return {
+    tier,
+    limit: 0,
+    ownerName: 'verified in-circuit (relay-tunnelled)',
+    account: { id: '', name: 'Plaid credit account' },
+    url: 'https://sandbox.plaid.com/identity/get',
+    cert: {},
+    owner_id: '7',
+    min_credit_limit: String(tier),
+    hash: [],
+    signature: [],
+    data_hashes: [],
+    contents: [],
+    request_urls: [],
+  };
+}
 
 export function O3GenerateProofs() {
   const nav = useNavigate();
@@ -46,45 +77,103 @@ export function O3GenerateProofs() {
   const proofRunning = proving.phase === 'simulating' || proving.phase === 'proving';
   // Step 1 of the bank proof: the "what we'll prove" info modal (opened by Generate proof).
   const [infoOpen, setInfoOpen] = useState(false);
+  // True while we're running the relay capture (before the info modal opens), so the button shows
+  // a "capturing" state instead of letting the user re-click.
+  const [capturing, setCapturing] = useState(false);
+  // The REAL captured display values (decrypted holder name + limit + relay attestation), set after
+  // a successful capture — this is what the info modal renders (null = pre-capture / pending).
+  const [capturedDisplay, setCapturedDisplay] = useState<CaptureDisplay | null>(null);
+  // The captured circuit witness, held between capture and prove so "Prove" doesn't re-fetch.
+  const capturedWitnessRef = useRef<CiphertextWitness | null>(null);
   // True while the active proving flow is the on-chain attestation submit (vs. local proof gen),
   // so the modal's close handler knows to advance to the result screen on success.
   const submittingRef = useRef(false);
 
-  // On connect: remember the session, then fetch the attestation witness (name, limit, tier
-  // + proving inputs) — the proof inputs.
+  // On connect: remember the session and set a lightweight tier intent. The credit data + proof come
+  // from the blind-relay capture (zktls_credit_attestation); the Plaid Link connect itself uses the
+  // backend's link-token flow.
   const onBankConnected = (sessionId: string) => {
     setBankSessionId(sessionId);
-    attest(sessionId)
-      .then(setBankWitness)
-      .catch((e) => console.error('attestation failed:', (e as Error).message));
+    setBankWitness(connectedTierStub(DEFAULT_TIER));
   };
 
-  // Per-row proof generation via the standard ProvingModal: one operation whose single circuit
-  // is plaid_credit_check, proven on-device. Other evidence rows plug in their own proofs the
-  // same way (e.g. the zkPassport identity proof, not yet implemented).
+  // Set + persist a finished bank proof so it survives a reload and can be retrieved when "Continue
+  // when ready" submits the attestation on-chain.
+  const persistBankProof = async (proof: CiphertextProof) => {
+    setBankProof(proof);
+    await saveBankAttestation({
+      tier: proof.tier,
+      publicInputs: proof.publicInputs,
+      vkFields: proof.vkFields,
+      proofFields: proof.proofFields,
+      vkHash: proof.vkHash,
+    });
+  };
+
+  // "Generate proof" -> run the relay capture FIRST, then open the in-app "what we'll prove" info
+  // modal. On "Prove" there, the in-app ProvingModal runs the proof IN-PAGE (threaded, since the whole
+  // app is cross-origin-isolated), persists it, and the main app continues with the on-chain submit.
+  // No popup window.
+  //
+  // The BACKEND (the only holder of the Plaid creds) makes the authenticated /identity/get call
+  // TUNNELLED through the independent key-blind relay; the relay signs the ciphertext commitment; the
+  // backend merges it into the witness and returns { witness, display }. Secrets never reach the
+  // browser. NEEDS the backend (app/server/backend.ts) + the SEPARATE relay (RELAY_RECORD_FORMAT=
+  // tls12-gcm) + target running.
+  const onGenerateProof = async () => {
+    if (!bankWitness || capturing || proofRunning) return;
+    setCapturing(true);
+    try {
+      const { witness, display } = await fetchCapturedWitness(bankSessionId ?? undefined);
+      // Derive the tier from the CAPTURED limit: prove the HIGHEST tier the limit clears (e.g. a $2500
+      // limit clears $100 and $1000 → prove $1000 for the better reputation score), instead of always
+      // the lowest. The tier selects the circuit bin AND must equal the witness's min_credit_limit
+      // public input (each bin pins its MIN), so override the backend-baked default to match.
+      const limitNum = display.limit ? Number(display.limit) : 0;
+      const cleared = tierTree.tiers.map((t) => t.threshold).filter((thr) => limitNum >= thr);
+      const tier = cleared.length ? Math.max(...cleared) : DEFAULT_TIER;
+      capturedWitnessRef.current = { ...witness, min_credit_limit: String(tier) };
+      setCapturedDisplay(display);
+      // Reflect the real decrypted values + relay-attested host + derived tier in bankWitness too
+      // (drives the "Proving limit ≥ $X" display + the proof tier); the proof reveals neither name nor
+      // the exact limit on-chain — only that the limit clears the tier threshold.
+      setBankWitness({
+        ...bankWitness,
+        tier,
+        min_credit_limit: String(tier),
+        ownerName: display.name || bankWitness.ownerName,
+        limit: display.limit ? Number(display.limit) : bankWitness.limit,
+        url: display.host ? `https://${display.host}/identity/get` : bankWitness.url,
+      });
+    } catch {
+      // Capture failed: open the info modal anyway so its pending/error state is visible.
+    } finally {
+      setCapturing(false);
+    }
+    // Open the "what we'll prove" review; proving runs from its "Prove" action.
+    setInfoOpen(true);
+  };
+
+  // In-app proof generation: threaded bb.js IN-PAGE (the whole app is cross-origin-isolated), driven
+  // through the standard ProvingModal. The credit proof is the in-ZK zktls_credit_attestation circuit.
   const generateBankProof = async () => {
-    if (!bankWitness) return;
-    const threshold = Number(bankWitness.min_credit_limit).toLocaleString();
+    const witness = capturedWitnessRef.current;
+    if (!bankWitness || !witness) return;
+    const tier = Number(bankWitness.min_credit_limit);
+    const threshold = tier.toLocaleString();
     try {
       await runProving('Bank credit proof', [
         {
           label: `Bank credit · limit ≥ $${threshold}`,
           visibility: 'private',
           profile: async () => ({
-            executionSteps: [{ functionName: 'plaid_credit_check', gateCount: PLAID_PROOF_GATES }],
+            executionSteps: [
+              { functionName: 'zktls_credit_attestation', gateCount: ZKTLS_CREDIT_PROOF_GATES },
+            ],
           }),
           send: async () => {
-            const proof = await proveCreditTier(bankWitness);
-            setBankProof(proof);
-            // Persist the submission-ready artifacts so they survive a reload and can be retrieved
-            // when "Continue when ready" submits the attestation on-chain.
-            await saveBankAttestation({
-              tier: proof.tier,
-              publicInputs: proof.publicInputs,
-              vkFields: proof.vkFields,
-              proofFields: proof.proofFields,
-              vkHash: proof.vkHash,
-            });
+            const proof = await proveCiphertextInPage(witness, tier);
+            await persistBankProof(proof);
             return proof;
           },
         },
@@ -96,8 +185,8 @@ export function O3GenerateProofs() {
 
   // "Continue when ready": retrieve the stored bank proof from IndexedDB and submit it to the
   // reputation contract's new_attestation (which runs the in-circuit recursive UltraHonk verify +
-  // tier-membership check), shown through the same ProvingModal as the other flows. Returns
-  // whether a submission was started.
+  // tier-membership check), shown through the same ProvingModal as the other flows. Returns true if
+  // a submission was started.
   const submitBankAttestation = async (): Promise<boolean> => {
     const rec = await loadBankAttestation();
     if (!rec) return false;
@@ -134,7 +223,7 @@ export function O3GenerateProofs() {
   };
 
   const handleContinue = async () => {
-    // No bank proof generated -> proceed straight to the result as before.
+    // No bank proof generated -> proceed straight to the result.
     if (!bankProof) {
       nav('/apply/result');
       return;
@@ -294,11 +383,16 @@ export function O3GenerateProofs() {
                       computingBadge
                     ) : (
                       <GhostBtn
-                        onClick={() => setInfoOpen(true)}
-                        disabled={!bankWitness}
-                        style={{ padding: '6px 12px', fontSize: 11, whiteSpace: 'nowrap', opacity: bankWitness ? 1 : 0.5 }}
+                        onClick={onGenerateProof}
+                        disabled={!bankWitness || capturing}
+                        style={{
+                          padding: '6px 12px',
+                          fontSize: 11,
+                          whiteSpace: 'nowrap',
+                          opacity: bankWitness && !capturing ? 1 : 0.5,
+                        }}
                       >
-                        Generate proof
+                        {capturing ? 'Capturing…' : 'Generate proof'}
                       </GhostBtn>
                     )
                   ) : (
@@ -338,9 +432,12 @@ export function O3GenerateProofs() {
         onPrimary={handleContinue}
         onSecondary={() => nav('/apply/sources')}
       />
+      {/* The "what we'll prove" review. On "Prove" it closes and the in-app ProvingModal runs the
+          proof IN-PAGE (threaded — the whole app is cross-origin-isolated; no popup window). */}
       <BankProofInfoModal
         open={infoOpen}
         witness={bankWitness}
+        display={capturedDisplay}
         onClose={() => setInfoOpen(false)}
         onProve={() => {
           setInfoOpen(false);

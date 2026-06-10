@@ -15,12 +15,30 @@ Ported from [primus-labs/zktls-verification-noir](https://github.com/primus-labs
 
 ## Layout
 
+The circuits are grouped by the AEAD they verify; shared libs + infra stay at the top level.
+
 ```
 zktls-poc/
-  primus_att_verifier_lib/  # ported Primus attestation verifier (Noir lib): HASH path + COMMITMENT path
-  plaid_credit_check/       # Nargo workspace: lib/ (generic verify_credit_tier<MIN>) + tier_100/ tier_1000/ tier_10000/ bins (one VK per threshold)
-  tls-attestor/             # Path B (INTERIM, removable): self-hosted REAL-TLS fetcher -> Prover.toml
+  aes_gcm/                  # TLS 1.2 / AES-128-GCM — the INTEGRATED, authorized path
+    zktls_credit_attestation/ # Nargo workspace: lib/ (in-ZK AES-128-GCM decrypt + tag verify) + bin_tier_100/1000/10000 (one VK per threshold); 3 public inputs, drop-in for plaid_credit_check. THIS is the circuit the reputation contract authorizes.
+    aes128_lib/             # AES-128 block cipher (FIPS-197) Noir lib, optimized for bb
+    ghash_lib/              # GHASH (GF(2^128)) Noir lib, optimized for bb
+  chacha/                   # TLS 1.3 / ChaCha20-Poly1305 — parallel circuit (not authorized)
+    ciphertext_attestation/ # Nargo workspace: lib/ (in-ZK ChaCha20-Poly1305 decrypt) + bin_tier_100/1000/10000
+    chacha20_lib/           # ChaCha20 stream cipher Noir lib, optimized for bb
+  basic/                    # hash-attestation path (no in-ZK decryption)
+    plaid_credit_check/     # Nargo workspace: lib/ (generic verify_credit_tier<MIN>) + tier_100/1000/10000 bins
+    tls-attestor/           # self-hosted REAL-TLS fetcher -> Prover.toml (creds in app/server/.env)
+  primus_att_verifier_lib/  # ported Primus attestation verifier (Noir lib): HASH path + COMMITMENT path; used by ALL three circuits
+  tier-tree/                # builds the reputation tier Merkle root + per-tier sibling paths (app/src/aztec/tierTree.json) from the compiled tier circuits' vk_hashes
+  blind-relay/              # the SEPARATE key-blind relay (notary): signs {host, record_commitments[], time} (secp256k1, dev key d=1/G). The backend's in-process Node capturer dials it over WS.
 ```
+
+The integrated, contract-authorized circuit is `aes_gcm/zktls_credit_attestation` (real Plaid serves
+TLS 1.2 / AES-128-GCM). The live app path tunnels the backend's authenticated Plaid POST through the
+key-blind relay (`app/server/backend.ts POST /api/plaid/capture`) — see the "Backend-tunnelled
+capture" section below. The Plaid creds live ONLY in `app/server/.env` (server-side, never a
+`VITE_*` var).
 
 ## Status
 
@@ -28,11 +46,16 @@ zktls-poc/
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `primus_att_verifier_lib` (hash + commitment paths) on 4.3.0         | ✅ compiles                                                                                                                       |
 | `plaid_credit_check` tier circuits (workspace; one VK per threshold) | ✅ all 3 compile, **~83,863 gates** each (`aztec-bb gates`)                                                                       |
+| `chacha/chacha20_lib` (ChaCha20 block + stream `encrypt`)            | ✅ compiles + 3 RFC-8439 tests pass; **12,382 gates/block** (`aztec-bb`)                                                          |
+| `aes_gcm/zktls_credit_attestation` (INTEGRATED in-ZK AES-128-GCM)    | ✅ all 3 tier bins compile (`bin_tier_100/1000/10000`) + lib 26 tests pass; **~1,031,895 gates**. Trust anchor = an INDEPENDENT key-blind RELAY's secp256k1 sig over `{host, record_commitments, time}`; the circuit asserts the relay-attested host == pinned Plaid host and the decrypted record's commitment ∈ the relay's set (no prover self-signed key, no vacuous URL check). **SINGLE-ACCOUNT ONLY**. App proving path tier-aware (`app/.../proveCiphertext.ts`). Pending: registered relay key |
+| `chacha/ciphertext_attestation` (parallel in-ZK ChaCha20-Poly1305)  | ✅ all 3 tier bins compile + lib tests pass; not authorized (real Plaid is TLS 1.2 / AES-GCM)                                     |
 | Witness solved (ECDSA + URL + sha256 + threshold + name commitment)  | ✅ `aztec-nargo execute` (tier_100 over live Plaid data)                                                                          |
 | Proof generated + natively verified                                  | ✅ `aztec-bb` — "Proof verified successfully"                                                                                     |
 | Public inputs                                                        | ✅ proof **500**, vk **115**, public_inputs **3** = `[owner_id, min_credit_limit, name_commitment]` (tier_100 → `[1, 100, …]`)    |
-| `vk_hash` per tier (the tier leaves)                                 | tier_100 `0x09d5e3cf…0142`, tier_1000 `0x200b314c…9951`, tier_10000 `0x122a1f18…8619`                                             |
-| Live TLS source (`tls-attestor/`)                                    | ✅ real POST to `sandbox.plaid.com/identity/get`; attests personal credit-card `balances.limit` + owner name (targets `tier_100`) |
+| `vk_hash` per tier — `aes_gcm/zktls_credit_attestation` (the AUTHORIZED tier leaves) | tier_100 `0x098325d6…3816`, tier_1000 `0x1a4be207…13ef`, tier_10000 `0x11f18920…7c68` — tier root `0x2283ef97…f171`            |
+| **Backend-tunnelled capture** (`app/server/backend.ts`)             | ✅ `POST /api/plaid/capture`: backend (holds creds) makes the authenticated `sandbox.plaid.com/identity/get` POST TUNNELLED through the SEPARATE key-blind relay, merges the relay's signed commitment into the witness, returns `{witness, display}` (NO creds). |
+| Live TLS source (`basic/tls-attestor/`)                             | ✅ real POST to `sandbox.plaid.com/identity/get`; attests personal credit-card `balances.limit` + owner name (targets `tier_100`) |
+| In-browser proving path (live, TLS 1.2 / AES-GCM)                   | ✅ end-to-end: the backend (`app/server/backend.ts POST /api/plaid/capture`, in-process Node TLS1.2 capturer `capture_tls12.ts` tunnelled through the key-blind relay) returns `{witness, display}`; the app (`app/src/data/captureWitness.ts`) proves it in-browser via `proveCiphertext.ts`. |
 | Contract interface                                                   | ✅ `reputation.verify_attestation` takes `[Field;3]` and authorizes tiers by `vk_hash` via a Merkle root (tier stays hidden)      |
 | In-Aztec recursive verify (sandbox tx)                               | ⛔ deferred (planned)                                                                                                             |
 
@@ -73,17 +96,17 @@ key before production.
 
 ## Reproduce
 
-`tls-attestor/` does a real TLS POST to Plaid and writes a `Prover.toml`, signing with a test
+`basic/tls-attestor/` does a real TLS POST to Plaid and writes a `Prover.toml`, signing with a test
 attestor key = scalar `1` (pubkey = generator G, matching the circuit's pinned placeholder).
 For a real attestor, obtain a genuine signature and pin that key. (Needs Plaid sandbox creds in
-`tls-attestor/.env`; see `.env.example`.)
+`basic/tls-attestor/.env`; see `.env.example`.)
 
 `tls_attestor.ts` targets the `tier_100` circuit (≥100); point it at another tier by editing
 `MIN_CREDIT_LIMIT` + `TIER_DIR` at its top. The workspace's build artifacts live at
-`plaid_credit_check/target/` (one JSON per tier).
+`basic/plaid_credit_check/target/` (one JSON per tier).
 
 ```sh
-cd tls-attestor && npm install && node tls_attestor.ts        # real TLS POST -> Prover.toml (tier_100)
+cd basic/tls-attestor && npm install && node tls_attestor.ts  # real TLS POST -> Prover.toml (tier_100)
 cp Prover.toml ../plaid_credit_check/tier_100/Prover.toml
 cd ../plaid_credit_check
 aztec-nargo compile                                           # builds all tier circuits
@@ -96,6 +119,77 @@ aztec-bb verify  -t noir-recursive -p out/proof -k target/vk -i out/public_input
 
 Result: proof.json = 500 fields, vk.json = 115 fields, public_inputs = `[1, 100, name_commitment]`;
 native verify says "Proof verified successfully".
+
+## Backend-tunnelled capture (the live app path)
+
+The privacy-delivering capture path where **the BACKEND holds the Plaid creds** (the borrower never
+does) yet **no party except the backend sees the financial plaintext** — and the proof reveals only
+`[owner_id, min_credit_limit, name_commitment]` on-chain. The backend makes its authenticated
+`POST sandbox.plaid.com/identity/get` **tunnelled through the independent key-blind relay**; the
+relay signs the per-record ciphertext commitments + SNI; the backend merges that signature into a
+`ciphertext_attestation` witness; the browser proves it.
+
+Real Plaid serves TLS 1.2 + ECDHE-RSA-AES128-GCM-SHA256, so the capture is now **pure Node,
+in-process** (`app/server/capture_tls12.ts`) — Node's `tls.connect` negotiates Plaid's only suite
+natively (the capturer ASSERTS `socket.getCipher().name === 'ECDHE-RSA-AES128-GCM-SHA256'`), the TLS
+1.2 `keylog` event yields the master secret, and a passthrough Duplex bridged to the relay WebSocket
+tees the raw records. The witness targets the TLS1.2-AES-GCM circuit
+(`aes_gcm/zktls_credit_attestation/`).
+
+```
+app/server/backend.ts  (holds PLAID_CLIENT_ID/SECRET/ACCESS_TOKEN — server-side ONLY, never to the browser)
+   POST /api/plaid/capture
+     -> capture_tls12.ts  (in-process)
+          --WS-->  blind relay (RELAY_RECORD_FORMAT=tls12-gcm)  --TCP-->  sandbox.plaid.com:443   (SEPARATE process!)
+                       (key-blind: sees only AES-GCM ciphertext; signs {host, record_commitments[], time})
+     -> derive server_write_key/IV (TLS1.2 PRF) -> find the response app-data record -> GCM-decrypt SELF-CHECK
+     -> assemble the AES-GCM witness (hs.master_secret[48]+randoms; rec.explicit_nonce[8]/aad[13]/tag[16]) ;
+        MERGE the relay's signed commitment frame into witness.att
+     -> returns { witness, display }   (display = decrypted name + limit + relay-attested host/pubkey; NO creds)
+browser  proveCiphertextAttestation(witness, tier)   ->  on-chain new_attestation
+```
+
+**TRUST SEPARATION (load-bearing):** the relay MUST run as a **separate process / a separate trust
+domain**. The integrity guarantee only holds if the backend does NOT hold the relay's signing key —
+the relay forwards ciphertext key-blind and signs `{host, record_commitments, time}` independently.
+The backend holds the Plaid creds + sees the plaintext it fetched (it made the call), but the proof
+keeps the plaintext off-chain and out of the browser.
+
+**Run (local):**
+```
+# 1. the SEPARATE key-blind relay (its own trust domain; owns the signing key)
+cd zktls-poc/blind-relay && RELAY_RECORD_FORMAT=tls12-gcm RELAY_DEFAULT_TARGET=sandbox.plaid.com:443 node --experimental-strip-types src/relay.ts
+# 2. the backend (reads creds from app/server/.env; in-process Node capturer dials the relay over WS)
+cd app/server && RELAY_TARGET=sandbox.plaid.com:443 node backend.ts
+# 3. POST /api/plaid/capture -> { witness, display }, then prove in-browser
+```
+
+The circuit pins `sandbox.plaid.com`; the relay reads the SNI off the cleartext ClientHello. The
+backend negotiates Plaid's only suite (`ECDHE-RSA-AES128-GCM-SHA256`, asserted), runs a GCM-decrypt
+self-check, and emits the witness in the AES-GCM circuit shape (`rec.seq`, `rec.ct_len`, `aad[13]`,
+`explicit_nonce[8]`, `tag[16]`, `master_secret[48]`) merged with the relay's signed commitment. The
+`display` payload carries only the decrypted name + limit + relay-attested host/pubkey — no
+client_id/secret/access_token.
+
+## Authorized tier leaves
+
+The `reputation` contract authorizes tiers by committing to a Merkle root of leaves
+`poseidon2([source_id, vk_hash, score])` (built by `tier-tree/build.ts`, depth 8 = 256 slots). The
+root commits ONLY to the three `aes_gcm/zktls_credit_attestation` tier leaves (indices 0..2), so the
+contract accepts ONLY the in-ZK AES-128-GCM decryption circuit. vk_hashes derived via
+`aztec-bb write_vk -t noir-recursive` (through `tier-tree/build.ts`):
+
+| tier       | aes_gcm/zktls_credit_attestation vk_hash                             |
+| ---------- | -------------------------------------------------------------------- |
+| tier_100   | `0x098325d6f3e687e53b2b762176de415539059bf4de29fb50f380b1378f493816` |
+| tier_1000  | `0x1a4be207de107d8b9e6ba81ca717d4e08c9ca83e0973a4b0bcfe92d7703b13ef` |
+| tier_10000 | `0x11f1892090a7982997762c5149b202eac568165be8f71d5e6665eb9eb5b67c68` |
+
+Tier root: `0x2283ef97898f3b2f222a369de572230964b703370ad18c4dba146c386f89f171`
+(in `app/src/aztec/tierTree.json`). The cheaper `basic/plaid_credit_check` circuits remain compiled
+but are not authorized; to also accept them, add their entries to `TIERS` in `tier-tree/build.ts` at
+the next free leaf indices, re-run `node tier-tree/build.ts`, and re-schedule the root via
+`reputation.set_tier_root`.
 
 ## On-chain cost (authoritative)
 

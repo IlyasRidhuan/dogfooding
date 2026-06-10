@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { TierWitness } from '@/data/plaid';
-import type { CreditProof } from '@/data/proveCredit';
+import type { CiphertextProof } from '@/data/proveCiphertext';
 
 /* Light-weight in-memory state for the onboarding + application flow.
  * Persists source picks across O2 → O3 → O4 and the loan draft across L1 ↔ L2 → L3.
@@ -29,8 +29,8 @@ interface ApplicationState {
   togglePicked: (key: string) => void;
   setPicked: (keys: string[]) => void;
 
-  /** Broker session handle for a connected Plaid bank link (null until connected on O3).
-   *  The Plaid access_token stays on the broker; this is just the opaque handle. */
+  /** Backend session handle for a connected Plaid bank link (null until connected on O3).
+   *  The Plaid access_token stays on the backend; this is just the opaque handle. */
   bankSessionId: string | null;
   setBankSessionId: (id: string | null) => void;
 
@@ -39,8 +39,8 @@ interface ApplicationState {
   setBankWitness: (w: TierWitness | null) => void;
 
   /** The locally-generated UltraHonk proof for the bank credit tier (null until proven). */
-  bankProof: CreditProof | null;
-  setBankProof: (p: CreditProof | null) => void;
+  bankProof: CiphertextProof | null;
+  setBankProof: (p: CiphertextProof | null) => void;
 
   loanDraft: LoanDraft;
   updateLoanDraft: (patch: Partial<LoanDraft>) => void;
@@ -52,7 +52,7 @@ export function ApplicationStateProvider({ children }: { children: ReactNode }) 
   const [pickedOptional, setPickedState] = useState<Set<string>>(() => new Set(['bank']));
   const [bankSessionId, setBankSessionId] = useState<string | null>(null);
   const [bankWitness, setBankWitness] = useState<TierWitness | null>(null);
-  const [bankProof, setBankProof] = useState<CreditProof | null>(null);
+  const [bankProof, setBankProof] = useState<CiphertextProof | null>(null);
   const [loanDraft, setLoanDraft] = useState<LoanDraft>(DEFAULT_DRAFT);
 
   const togglePicked = useCallback((key: string) => {

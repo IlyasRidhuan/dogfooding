@@ -1,0 +1,8 @@
+[package]
+name = "chacha20"
+type = "lib"
+authors = ["UNRUGD zkTLS"]
+
+# Algorithm ported from github.com/SleepingShell/noir-chacha20 (compiler 0.10.5) to
+# nargo 1.0.0-beta.21, then optimized for UltraHonk/bb. See src/lib.nr for the optimization.
+[dependencies]

@@ -1,13 +1,17 @@
-/* Browser-side client for the broker (app backend). The broker fronts Plaid (it holds the
- * client_id/secret) and the independent attestor. The browser only ever handles ephemeral,
- * low-privilege tokens: the link_token (to open Link) and the public_token (handed straight
- * back for exchange). The access_token never reaches the browser — the broker returns a
- * sessionId instead. */
+/* Browser-side client for the backend. The backend fronts Plaid (it holds the
+ * client_id/secret) and tunnels the capture through the independent key-blind relay.
+ *
+ * Connect uses Plaid HOSTED LINK: the backend mints a Hosted Link session and returns a
+ * hosted_link_url (opened in a popup/tab — Plaid hosts the Link UI, so NO cross-origin iframe is
+ * embedded in our page and the whole app can be cross-origin-isolated) plus the link_token. The
+ * browser then POLLS /api/plaid/hosted-status with that link_token until Plaid reports the session
+ * complete; the backend exchanges the public_token server-side and returns a sessionId. The
+ * access_token / public_token never reach the browser. */
 
-const BROKER_URL = import.meta.env.VITE_BROKER_URL ?? 'http://localhost:8789';
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL ?? 'http://localhost:8789';
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(`${BROKER_URL}${path}`, {
+  const res = await fetch(`${BACKEND_URL}${path}`, {
     method: 'POST',
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
@@ -17,21 +21,27 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
   return json as T;
 }
 
-/** Create a link_token for opening Plaid Link. */
-export async function createLinkToken(): Promise<string> {
-  const { link_token } = await post<{ link_token: string }>('/api/plaid/link-token');
-  return link_token;
+/** Create a Hosted Link session: returns the Plaid-hosted URL to open + the link_token to poll with. */
+export async function createHostedLink(): Promise<{ hostedLinkUrl: string; linkToken: string }> {
+  const { hosted_link_url, link_token } = await post<{ hosted_link_url: string; link_token: string }>(
+    '/api/plaid/link-token',
+  );
+  return { hostedLinkUrl: hosted_link_url, linkToken: link_token };
 }
 
-/** Swap the public_token (from Link) for a server-side session handle. */
-export async function exchangePublicToken(publicToken: string): Promise<string> {
-  const { sessionId } = await post<{ sessionId: string }>('/api/plaid/exchange', {
-    public_token: publicToken,
-  });
-  return sessionId;
+/** Outcome of one Hosted Link status poll. */
+export type HostedStatus =
+  | { status: 'pending' }
+  | { status: 'complete'; sessionId: string }
+  | { status: 'error'; error: unknown };
+
+/** Poll the status of a Hosted Link session. On 'complete' the backend has already exchanged the
+ *  public_token server-side and returns the sessionId. */
+export async function pollHostedStatus(linkToken: string): Promise<HostedStatus> {
+  return post<HostedStatus>('/api/plaid/hosted-status', { link_token: linkToken });
 }
 
-/** The circuit witness + display metadata the attestor returns (mirrors attest.ts TierWitness). */
+/** The circuit witness + display metadata used to prove a credit tier. */
 export interface TierWitness {
   tier: number;
   limit: number;
@@ -46,9 +56,4 @@ export interface TierWitness {
   data_hashes: number[][];
   contents: { len: number; storage: number[] }[];
   request_urls: { len: number; storage: number[] }[];
-}
-
-/** Run the attestation for a connected session (real TLS /identity -> signed witness). */
-export async function attest(sessionId: string): Promise<TierWitness> {
-  return post<TierWitness>('/api/plaid/attest', { sessionId });
 }

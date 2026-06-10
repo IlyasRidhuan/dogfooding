@@ -38,9 +38,11 @@ export interface AztecEnv {
   reputation: ReputationContract;
 }
 
-// Bump when the deployed contracts change in a way that makes a cached address stale (e.g. the
-// reputation contract gained get_tier_root + a shorter tier-root delay) — forces a fresh deploy.
-const ADDRESS_CACHE_KEY = 'unrugd.addresses.v3';
+// Namespaces the localStorage entry holding the deployed contract addresses. Bump the version suffix
+// whenever a contract change makes a cached address stale (new ABI, bytecode, or authorized tier root),
+// which forces clients to drop the stale cache and deploy fresh. The current deployed tier root is
+// tierTree.root, set once at deploy via set_tier_root.
+const ADDRESS_CACHE_KEY = 'unrugd.addresses.v1';
 
 interface CachedAddresses {
   token: string;
@@ -93,7 +95,7 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   const from = admin.address;
   const accounts = { lender, borrower, admin };
 
-  // 1) Reconnect to previously deployed contracts and skip the deploy entirely.
+  // 1) Reconnect to cached contract addresses and skip the deploy entirely.
   const cached = loadCachedAddresses();
   if (cached) {
     try {
@@ -133,23 +135,16 @@ async function bootstrapAztec(): Promise<AztecEnv> {
     18,
     vault.address, // minter = vault
   ).send({ from });
-  // Reputation contract: admin deploys, then schedules the authorized-tier Merkle root (tier_100 /
-  // tier_1000 / tier_10000 — tree in zktls-poc/tier-tree; the root commits to each tier's
-  // (source_id, vk_hash, score) leaf).
-  //
-  // tier_root is a DelayedPublicMutable that takes effect TIER_ROOT_DELAY_S later, and the sandbox
-  // mines blocks on demand, advancing chain time ~1 slot (~144s) per block. So we schedule the root
-  // and then run the REMAINING deploy txs (deploy lending + the two vault config calls) AFTER it:
-  // those 3 blocks push chain time past the delay, making the root effective for the private
-  // membership read — without mining any *extra* blocks (extra blocks would race chain time ahead
-  // of wall-clock and break tx expiration). A later attestation then needs no block of its own.
+  // Reputation contract: admin deploys, then sets the authorized-tier Merkle root (tier_100 /
+  // tier_1000 / tier_10000; the root commits to each tier's (source_id, vk_hash, score) leaf).
+  // tier_root is a PublicImmutable set once here via set_tier_root, so a private membership read of it
+  // imposes no tx-expiration window and the root is readable as soon as this block is mined.
   const { contract: reputation } = await ReputationContract.deploy(wallet, admin.address).send({
     from,
   });
   await reputation.methods.set_tier_root(Fr.fromString(tierTree.root)).send({ from });
 
-  // The 3 deploy txs that follow set_tier_root mine the 3 blocks (ceil(TIER_ROOT_DELAY_S / slot))
-  // needed for the tier root to become effective for private reads.
+  // Finish wiring the vault and lending contracts.
   const { contract: lending } = await LendingContract.deploy(wallet, vault.address).send({ from });
   await vault.methods.set_shares_token(shares.address).send({ from });
   await vault.methods.set_lending_contract(lending.address).send({ from });

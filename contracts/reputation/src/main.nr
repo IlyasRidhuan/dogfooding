@@ -10,7 +10,7 @@ pub contract Reputation {
         address::AztecAddress,
         hash::{poseidon2_hash, poseidon2_hash_with_separator},
     };
-    use aztec::state_vars::{DelayedPublicMutable, Owned, PrivateSet, PublicImmutable};
+    use aztec::state_vars::{Owned, PrivateSet, PublicImmutable};
     use aztec::utils::comparison::Comparator;
 
     use bb_proof_verification::{UltraHonkVerificationKey, UltraHonkZKProof, verify_honk_proof};
@@ -19,14 +19,6 @@ pub contract Reputation {
 
     // Domain separator for the per-(identity, source) genesis uniqueness nullifier.
     global UNIQUE_REP_SOURCE_DOM_SEP: Field = 0xc0ffee;
-    // Delay before a scheduled tier-root change takes effect; also the validity window for a
-    // private read of the root (constrains the tx's include_by_timestamp to anchor_block +
-    // this delay).
-    // The sandbox mines blocks on demand and advances chain time ~1 slot (~144s) per
-    // block, so:
-    // (a) this must exceed one slot or attestation txs can't be included, and
-    // (b) the root is effective once ceil(delay/slot) blocks are mined after set_tier_root.
-    global TIER_ROOT_DELAY_S: u64 = 300;
     // Depth of the authorized-tier Merkle tree (max 2^8 = 256 tiers).
     global TIER_TREE_DEPTH: u32 = 8;
 
@@ -35,10 +27,12 @@ pub contract Reputation {
         // Set of private notes of reputation; total reputation is the (private) sum of their scores.
         reputation_notes: Owned<PrivateSet<ReputationNote, Context>, Context>,
         // Root of the authorized-tier tree. Leaves = poseidon2([source_id, vk_hash, score]).
-        // Public-write (admin, delayed) + private-read (membership), so the *set* of tiers is
-        // public/auditable and admin-updatable, but which tier a user proves is not.
-        tier_root: DelayedPublicMutable<Field, TIER_ROOT_DELAY_S, Context>,
-        // Admin allowed to schedule tier-root changes.
+        // PublicImmutable: set ONCE at deploy (public/auditable), never changes. A private membership
+        // read of an immutable imposes NO tx-expiration window, so attestation txs never fail with
+        // "Invalid expiration timestamp" however long the proof takes. Trade-off: rotating the
+        // authorized tier set requires redeploying the contract.
+        tier_root: PublicImmutable<Field, Context>,
+        // Admin allowed to initialize the tier root (once, at deploy).
         admin: PublicImmutable<AztecAddress, Context>,
     }
 
@@ -49,18 +43,21 @@ pub contract Reputation {
         self.storage.admin.initialize(admin);
     }
 
-    // Admin schedules a new authorized-tier root. Effective after TIER_ROOT_DELAY_S.
+    // Initialize the authorized-tier root ONCE (admin, at deploy). tier_root is a PublicImmutable, so
+    // this can only succeed once (the init nullifier already exists on any re-call) and the value can
+    // never change afterward -- which is precisely why a private membership read imposes no
+    // tx-expiration constraint. (Name kept as set_tier_root so the deploy + generated ABI are unchanged.)
     #[external("public")]
     fn set_tier_root(new_root: Field) {
         assert(self.msg_sender() == self.storage.admin.read(), "only admin");
-        self.storage.tier_root.schedule_value_change(new_root);
+        self.storage.tier_root.initialize(new_root);
     }
 
-    // The currently-effective authorized-tier root. Exposed for observability.
+    // The authorized-tier root. Exposed for observability.
     #[external("public")]
     #[view]
     fn get_tier_root() -> Field {
-        self.storage.tier_root.get_current_value()
+        self.storage.tier_root.read()
     }
 
     // First attestation for (secret_reputation_id, reputation_source_id). Emits the genesis
@@ -214,7 +211,7 @@ pub contract Reputation {
         //    The leaf binds the score and the vk to the source, so a low tier's proof can't
         //    claim a high tier's score. key_hash == vk_hash (BB guarantees key_hash = H(vk)).
         let leaf = poseidon2_hash([reputation_source_id as Field, key_hash, score as Field]);
-        let root = self.storage.tier_root.get_current_value();
+        let root = self.storage.tier_root.read();
         assert_eq(
             merkle_root_from_path(leaf, leaf_index, sibling_path),
             root,

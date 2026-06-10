@@ -1,0 +1,9 @@
+[package]
+name = "aes128"
+type = "lib"
+authors = ["UNRUGD zkTLS"]
+
+# AES-128 block cipher (FIPS-197), implemented for nargo 1.0.0-beta.21 and optimized for
+# UltraHonk/bb. First primitive for a TLS 1.2 AES-128-GCM in-ZK decryption circuit.
+# See src/lib.nr for the S-box optimization writeup + gate benchmark.
+[dependencies]

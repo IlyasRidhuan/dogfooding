@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    // Matches running `node broker.ts` directly (Node 24 native TS type-stripping):
+    // Matches running `node backend.ts` directly (Node 24 native TS type-stripping):
     // NodeNext resolution, ESM, erasable-only syntax.
     "module": "nodenext",
     "moduleResolution": "nodenext",
@@ -9,8 +9,9 @@
     "types": ["node"],
     "strict": true,
     "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["broker.ts"]
+  "include": ["backend.ts", "capture_tls12.ts"]
 }

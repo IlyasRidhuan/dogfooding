@@ -1,0 +1,7 @@
+[package]
+name = "ciphertext_attestation_100"
+type = "bin"
+authors = ["UNRUGD zkTLS - ciphertext attestation tier MIN_CREDIT_LIMIT=100"]
+
+[dependencies]
+ciphertext_attestation_lib = { path = "../lib" }
