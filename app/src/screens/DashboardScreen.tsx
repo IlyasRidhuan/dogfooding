@@ -42,6 +42,13 @@ export function DashboardScreen() {
   const selected = loans.find((l) => l.id === selectedId) ?? loans[0];
   // Active = not yet settled (excludes paid + defaulted).
   const activeCount = loans.filter((l) => l.status !== 'paid' && l.status !== 'default').length;
+  // Total interest over the life of the loan. Real loans carry it from the amortised schedule; the
+  // seeded fixtures don't, so fall back to (payment × payments − principal).
+  const totalInterest =
+    selected.totalInterest ??
+    Math.max(0, selected.monthlyPayment * selected.paymentsTotal - selected.principal);
+  // Total amount borrowed + interest = the full amount repayable over the loan's life.
+  const totalOwed = selected.totalOwed ?? selected.principal + totalInterest;
   return (
     <Chrome tab="UNRUGD — your loans" url="unrugd.xyz/loans" navActive="loans">
       <div
@@ -82,7 +89,18 @@ export function DashboardScreen() {
                       color: T.text,
                     }}
                   >
-                    ${selected.principal.toLocaleString()}
+                    ${Math.round(totalOwed).toLocaleString()}
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: F.mono,
+                      fontSize: 10,
+                      color: T.stone,
+                      letterSpacing: '0.04em',
+                      marginTop: 5,
+                    }}
+                  >
+                    ${selected.principal.toLocaleString()} borrowed + ${Math.round(totalInterest).toLocaleString()} interest
                   </div>
                 </div>
                 <StatusBadge status={selected.status as LoanStatus} />
@@ -91,13 +109,22 @@ export function DashboardScreen() {
                 style={{
                   marginTop: 14,
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(4, 1fr)',
-                  gap: 18,
+                  gridTemplateColumns: 'repeat(5, 1fr)',
+                  gap: 14,
                 }}
               >
                 <Stat label="paid" value={`$${selected.paidAmount.toLocaleString()}`} sub={`${selected.paymentsMade} of ${selected.paymentsTotal}`} />
                 <Stat label="remaining" value={`$${selected.remaining.toLocaleString()}`} />
-                <Stat label="next" value={selected.nextDueDate ? selected.nextDueDate.split(',')[0] : '—'} sub={`$${selected.monthlyPayment.toFixed(2)}`} />
+                <Stat
+                  label="next payment"
+                  value={selected.nextDueDate ? `$${selected.monthlyPayment.toFixed(2)}` : '—'}
+                  sub={selected.nextDueDate ? selected.nextDueDate.split(',')[0] : 'settled'}
+                />
+                <Stat
+                  label="interest"
+                  value={`$${Math.round(totalInterest).toLocaleString()}`}
+                  sub="over term"
+                />
                 <Stat label="rate" value={`${selected.rate}%`} sub="fixed" />
               </div>
               <div style={{ marginTop: 14 }}>

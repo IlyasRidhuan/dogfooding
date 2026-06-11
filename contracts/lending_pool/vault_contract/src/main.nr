@@ -893,6 +893,22 @@ pub contract Vault {
         self.internal._total_assets()
     }
 
+    /// @notice Outstanding principal currently lent out (drawn loans not yet repaid).
+    /// @return The total value of active loans. Pool utilisation = this / total_assets.
+    #[external("public")]
+    #[view]
+    fn total_value_of_loans() -> u128 {
+        self.storage.total_value_of_loans.read()
+    }
+
+    /// @notice Principal written off to defaults.
+    /// @return The total value of defaulted loans.
+    #[external("public")]
+    #[view]
+    fn total_value_of_defaults() -> u128 {
+        self.storage.total_value_of_defaults.read()
+    }
+
     /// @notice Converts an amount of assets to shares using the current exchange rate
     /// @param assets The amount of assets to convert
     /// @return The equivalent amount of shares

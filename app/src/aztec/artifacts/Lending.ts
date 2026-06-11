@@ -47,13 +47,13 @@ export class LendingContract extends ContractBase {
    * @param instantiation - Optional address-affecting parameters (salt, deployer / universalDeploy, publicKeys).
    *                       Salt defaults to a random value; the deployer is locked lazily from the first send-time `from`.
    */
-  public static deploy(wallet: Wallet, vault: AztecAddressLike, instantiation?: DeployInstantiationOptions) {
+  public static deploy(wallet: Wallet, vault: AztecAddressLike, credit_agency: AztecAddressLike, instantiation?: DeployInstantiationOptions) {
     return DeployMethod.create<LendingContract>(
       wallet,
       {
         artifact: LendingContractArtifact,
         postDeployCtor: (instance, wallet) => LendingContract.at(instance.address, wallet),
-        args: [vault],
+        args: [vault, credit_agency],
       },
       instantiation,
     );
@@ -95,7 +95,7 @@ export class LendingContract extends ContractBase {
   }
   
 
-  public static get storage(): ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'loan_status' | 'vault_contract'> {
+  public static get storage(): ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'loan_status' | 'vault_contract' | 'credit_agency'> {
       return {
         active_loans: {
       slot: new Fr(1n),
@@ -111,22 +111,28 @@ loan_status: {
     },
 vault_contract: {
       slot: new Fr(5n),
+    },
+credit_agency: {
+      slot: new Fr(7n),
     }
-      } as ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'loan_status' | 'vault_contract'>;
+      } as ContractStorageLayout<'active_loans' | 'credit_lines' | 'repayment_receipts' | 'loan_status' | 'vault_contract' | 'credit_agency'>;
     }
     
 
   /** Type-safe wrappers for the public methods exposed by the contract. */
   public declare methods: {
     
-    /** constructor(vault: struct) */
-    constructor: ((vault: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** constructor(vault: struct, credit_agency: struct) */
+    constructor: ((vault: AztecAddressLike, credit_agency: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** draw_down(owner_id: field, loan_terms: struct) */
     draw_down: ((owner_id: FieldLike, loan_terms: { principal: (bigint | number), apr_in_bps: (bigint | number), loan_duration_in_secs: (bigint | number), payment_freq_in_secs: (bigint | number) }) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** get_active_loans(owner: struct) */
     get_active_loans: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** get_credit_agency() */
+    get_credit_agency: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** mark_default(loan_id: field) */
     mark_default: ((loan_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

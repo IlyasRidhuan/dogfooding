@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Solid } from '@/components';
 import { useApplicationState, type Cadence } from '@/state/ApplicationState';
-import { calcQuote, Quote } from '@/data/quote';
+import { calcQuote, Quote, SECS_PER_CADENCE } from '@/data/quote';
 import { activeLoanIdSet } from '@/data/loans';
 import { setLoanLabel } from '@/data/loanLabels';
 import { useAztec } from '@/aztec/AztecProvider';
@@ -51,16 +51,15 @@ export function L3Confirm() {
   const drawDownLoan = async (quote: Quote) => {
     const borrower = accounts.borrower;
 
-    // The contract takes integers (u32/u128/u64), so every field must be a
-    // whole number/bigint and satisfy the contract's divisibility asserts.
-    const SECS_PER_CADENCE = { Daily: 86_400n, Weekly: 604_800n, Monthly: 2_592_000n } as const;
+    // The contract takes integers (u32/u128/u64), so every field must be a whole number/bigint. The
+    // only divisibility the contract asserts is term-by-frequency (the amortised schedule handles any
+    // principal — the final payment absorbs the rounding residual), so no principal flooring needed.
+    // SECS_PER_CADENCE comes from quote.ts so these terms match exactly what calcQuote priced.
     const periods = BigInt(quote.totalPeriods);
     const freqSecs = SECS_PER_CADENCE[cadence];
     // duration = freq * periods  => duration % freq == 0 holds exactly.
     const durationSecs = freqSecs * periods;
-    // principal must be divisible by the number of payments.
-    let principal = BigInt(Math.round(quote.principal));
-    principal -= principal % periods;
+    const principal = BigInt(Math.round(quote.principal));
 
     const call = lending.methods.draw_down(borrower.address.toField(), {
       principal,

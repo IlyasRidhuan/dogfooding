@@ -24,9 +24,9 @@ pub contract Reputation {
 
     #[storage]
     struct Storage<Context> {
-        // Set of private notes of reputation; total reputation is the (private) sum of their scores.
+        // Set of private notes: one live attestation per (identity, reputation source).
         reputation_notes: Owned<PrivateSet<ReputationNote, Context>, Context>,
-        // Root of the authorized-tier tree. Leaves = poseidon2([source_id, vk_hash, score]).
+        // Root of the authorized-tier tree. Leaves = poseidon2([source_id, vk_hash]).
         // PublicImmutable: set ONCE at deploy (public/auditable), never changes. A private membership
         // read of an immutable imposes NO tx-expiration window, so attestation txs never fail with
         // "Invalid expiration timestamp" however long the proof takes. Trade-off: rotating the
@@ -66,7 +66,6 @@ pub contract Reputation {
     fn new_attestation(
         secret_reputation_id: Field,
         reputation_source_id: u16,
-        score: u128,
         vk: UltraHonkVerificationKey,
         proof: UltraHonkZKProof,
         public_inputs: [Field; 3],
@@ -78,7 +77,6 @@ pub contract Reputation {
         self.call_self.verify_attestation(
             secret_reputation_id,
             reputation_source_id,
-            score,
             vk,
             proof,
             public_inputs,
@@ -99,7 +97,7 @@ pub contract Reputation {
             .storage
             .reputation_notes
             .at(owner)
-            .insert(ReputationNote::new(secret_reputation_id, reputation_source_id, score))
+            .insert(ReputationNote::new(secret_reputation_id, reputation_source_id))
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
     }
 
@@ -110,7 +108,6 @@ pub contract Reputation {
     fn replace_attestation(
         secret_reputation_id: Field,
         reputation_source_id: u16,
-        score: u128,
         vk: UltraHonkVerificationKey,
         proof: UltraHonkZKProof,
         public_inputs: [Field; 3],
@@ -122,7 +119,6 @@ pub contract Reputation {
         self.call_self.verify_attestation(
             secret_reputation_id,
             reputation_source_id,
-            score,
             vk,
             proof,
             public_inputs,
@@ -155,7 +151,7 @@ pub contract Reputation {
             .storage
             .reputation_notes
             .at(owner)
-            .insert(ReputationNote::new(secret_reputation_id, reputation_source_id, score))
+            .insert(ReputationNote::new(secret_reputation_id, reputation_source_id))
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
     }
 
@@ -199,7 +195,6 @@ pub contract Reputation {
     fn verify_attestation(
         secret_reputation_id: Field,
         reputation_source_id: u16,
-        score: u128,
         vk: UltraHonkVerificationKey,
         proof: UltraHonkZKProof,
         public_inputs: [Field; 3],
@@ -207,10 +202,9 @@ pub contract Reputation {
         leaf_index: Field,
         sibling_path: [Field; TIER_TREE_DEPTH],
     ) {
-        // 1. Prove (source_id, vk_hash, score) is an authorized tier without revealing which.
-        //    The leaf binds the score and the vk to the source, so a low tier's proof can't
-        //    claim a high tier's score. key_hash == vk_hash (BB guarantees key_hash = H(vk)).
-        let leaf = poseidon2_hash([reputation_source_id as Field, key_hash, score as Field]);
+        // 1. Prove (source_id, vk_hash) is an authorized tier without revealing which. The leaf binds
+        //    the vk to the source. key_hash == vk_hash (BB guarantees key_hash = H(vk)).
+        let leaf = poseidon2_hash([reputation_source_id as Field, key_hash]);
         let root = self.storage.tier_root.read();
         assert_eq(
             merkle_root_from_path(leaf, leaf_index, sibling_path),

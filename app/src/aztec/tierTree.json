@@ -1,17 +1,16 @@
 {
   "sourceId": 10,
   "depth": 8,
-  "root": "0x2283ef97898f3b2f222a369de572230964b703370ad18c4dba146c386f89f171",
+  "root": "0x133ba38a3b9095b42e0265c67cc7c26a19849d415f3beeeb0eee9046a9b358e1",
   "tiers": [
     {
       "dir": "tier_100",
       "threshold": 100,
-      "score": "10",
       "vkHash": "0x098325d6f3e687e53b2b762176de415539059bf4de29fb50f380b1378f493816",
       "leafIndex": 0,
       "siblingPath": [
-        "0x210b3a196478288342ba8cba449483915a58b513220f79fbac7cd053d62305c1",
-        "0x020b2ce7a881b6bd123dc38dc2f3b13cad8dd5655564dc967f4fe732753221f1",
+        "0x1fb07be3c7d1550e50c774481df1a2d6eccec1da7a18a8b4d4c03644039de792",
+        "0x2761cc432d43bc07ab473e09aaa162013dcbc4af53698173259bde82eb8a91c3",
         "0x0e34ac2c09f45a503d2908bcb12f1cbae5fa4065759c88d501c097506a8b2290",
         "0x21f9172d72fdcdafc312eee05cf5092980dda821da5b760a9fb8dbdf607c8a20",
         "0x2373ea368857ec7af97e7b470d705848e2bf93ed7bef142a490f2119bcf82d8e",
@@ -23,12 +22,11 @@
     {
       "dir": "tier_1000",
       "threshold": 1000,
-      "score": "30",
       "vkHash": "0x1a4be207de107d8b9e6ba81ca717d4e08c9ca83e0973a4b0bcfe92d7703b13ef",
       "leafIndex": 1,
       "siblingPath": [
-        "0x27c2f239418f26b60347c1e571209cf4b88ab5bbf0704ba870bdc937d4906fc0",
-        "0x020b2ce7a881b6bd123dc38dc2f3b13cad8dd5655564dc967f4fe732753221f1",
+        "0x01568e088a94921ea3eebb693821f33be2614a348a58f50562eabc98552aeeba",
+        "0x2761cc432d43bc07ab473e09aaa162013dcbc4af53698173259bde82eb8a91c3",
         "0x0e34ac2c09f45a503d2908bcb12f1cbae5fa4065759c88d501c097506a8b2290",
         "0x21f9172d72fdcdafc312eee05cf5092980dda821da5b760a9fb8dbdf607c8a20",
         "0x2373ea368857ec7af97e7b470d705848e2bf93ed7bef142a490f2119bcf82d8e",
@@ -40,12 +38,11 @@
     {
       "dir": "tier_10000",
       "threshold": 10000,
-      "score": "75",
       "vkHash": "0x11f1892090a7982997762c5149b202eac568165be8f71d5e6665eb9eb5b67c68",
       "leafIndex": 2,
       "siblingPath": [
         "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "0x2be43cab927ba9aeb7894c747bcc7e333abd16f96ca01fc9d807b49a9b1eaf4e",
+        "0x2868b4dfff389159d615a32ab4f02402e61e8dfb7fc576d3355a879593d76cf0",
         "0x0e34ac2c09f45a503d2908bcb12f1cbae5fa4065759c88d501c097506a8b2290",
         "0x21f9172d72fdcdafc312eee05cf5092980dda821da5b760a9fb8dbdf607c8a20",
         "0x2373ea368857ec7af97e7b470d705848e2bf93ed7bef142a490f2119bcf82d8e",

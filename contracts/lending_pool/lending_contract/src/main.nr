@@ -5,7 +5,7 @@ pub contract Lending {
     use vault_contract::Vault;
 
     use aztec::macros::{
-        functions::{external, initializer, internal, only_self},
+        functions::{external, initializer, internal, only_self, view},
         notes::note,
         storage::storage,
     };
@@ -23,6 +23,12 @@ pub contract Lending {
     use aztec::utils::comparison::Comparator;
 
     global SECS_PER_YEAR: u128 = 31_536_000; // 365 days
+    // Fixed-point scale for the periodic interest rate (1e9). The amortisation math carries the rate
+    // and (1+i)^N in this scaled-integer domain; amounts stay in whole token units.
+    global RATE_SCALE: u128 = 1_000_000_000;
+    // Upper bound on the number of payments. Noir requires comptime loop bounds, so the amortisation
+    // loops run to MAX_PAYMENTS and gate each iteration on `j < number_of_payments`.
+    global MAX_PAYMENTS: u32 = 120;
     // Loan statuses
     global GOOD_STANDING: u8 = 0;
     global CLOSED: u8 = 1;
@@ -51,12 +57,12 @@ pub contract Lending {
         loan_status: u8,
     }
 
-    /// Derived repayment figures.
+    /// Derived amortised repayment figures.
     struct LoanSchedule {
         number_of_payments: u32,
-        total_owed: u128,
-        repayment_amount: u128,
-        principal_per_repayment: u128,
+        periodic_rate_scaled: u128, // periodic rate i, scaled by RATE_SCALE
+        payment: u128, // fixed amortised payment per period (the final period may be smaller)
+        total_owed: u128, // sum of all payments over the life of the loan
     }
 
     #[derive(Eq, Packable)]
@@ -102,13 +108,24 @@ pub contract Lending {
 
         // Public Immutables
         vault_contract: PublicImmutable<AztecAddress, Context>,
+        // The credit agency that gates borrowing. The lending pool reaches reputation THROUGH the
+        // credit agency (which itself connects to the reputation contract), not directly.
+        credit_agency: PublicImmutable<AztecAddress, Context>,
     }
 
     #[external("public")]
     #[initializer]
-    fn constructor(vault: AztecAddress) {
+    fn constructor(vault: AztecAddress, credit_agency: AztecAddress) {
         assert(!vault.is_zero(), "vault cannot be zero");
+        assert(!credit_agency.is_zero(), "credit agency cannot be zero");
         self.storage.vault_contract.initialize(vault);
+        self.storage.credit_agency.initialize(credit_agency);
+    }
+
+    #[external("public")]
+    #[view]
+    fn get_credit_agency() -> AztecAddress {
+        self.storage.credit_agency.read()
     }
 
     #[external("public")]
@@ -248,7 +265,18 @@ pub contract Lending {
         let note = notes.get_unchecked(0);
         // Recompute the schedule from the stored terms (same figures draw_down derived).
         let schedule = compute_schedule(note.loan_terms);
-        let amount_paid = if note.current_payment_count + 1 == schedule.number_of_payments {
+        // The amortised split for THIS payment: the total due is the fixed payment for every period
+        // except the last (which clears the residual), and the principal portion grows each period as
+        // the balance declines. payment_number is 1-based.
+        let payment_number = note.current_payment_count + 1;
+        let (amount_paid, principal_portion) = payment_split(
+            note.loan_terms.principal,
+            schedule.periodic_rate_scaled,
+            schedule.payment,
+            schedule.number_of_payments,
+            payment_number,
+        );
+        if payment_number == schedule.number_of_payments {
             // Loan fully repaid: release the drawn principal back to the credit line,
             // capturing owner_id from the credit line we are already replacing.
             let mut owner_id: Field = 0;
@@ -279,8 +307,6 @@ pub contract Lending {
                 MessageDelivery.ONCHAIN_CONSTRAINED,
             );
             self.enqueue_self.update_loan_status(loan_id, 0, true);
-            // The amount to pay to finalise the loan is subtle, needs to absorb any dust remainder
-            schedule.total_owed - schedule.repayment_amount * (note.current_payment_count as u128)
         } else {
             // Make new note that has one less payment left
             let new_note = LoanNote {
@@ -297,15 +323,14 @@ pub contract Lending {
             let next_due = note.starting_timestamp
                 + ((note.current_payment_count as u64) + 2) * note.loan_terms.payment_freq_in_secs;
             self.enqueue_self.update_loan_status(loan_id, next_due, false);
-            schedule.repayment_amount
-        };
+        }
 
-        // Record the repayment in the vault
+        // Record the repayment in the vault (this period's amortised principal portion).
         let vault_addr = self.storage.vault_contract.read();
         self.call(Vault::at(vault_addr).record_repayment(
             owner,
             amount_paid,
-            schedule.principal_per_repayment,
+            principal_portion,
             nonce,
         ));
     }
@@ -320,13 +345,117 @@ pub contract Lending {
         self.storage.active_loans.at(owner).view_notes(NoteViewerOptions::new())
     }
 
-    /// Derive the repayment schedule from loan terms. Pure + deterministic, so
-    /// draw_down (validation) and repay (recomputation) always agree.
-    /// NOTE: THIS WHOLE SECTION NEEDS TO BE REVIEWED FOR TRUNCATION/OVER/UNDERFLOWS
-    /// IT'S ANNOYING TO ENFORCE DIVISIBILITY, SHOULD IMPROVE THE MATHS
+    /// Integer division rounded up.
+    #[contract_library_method]
+    fn ceil_div(a: u128, b: u128) -> u128 {
+        (a + b - 1) / b
+    }
+
+    /// Periodic interest rate i = (apr / 10_000) * (payment_freq / year), scaled by RATE_SCALE.
+    #[contract_library_method]
+    fn periodic_rate_scaled(loan_terms: LoanTerms) -> u128 {
+        (loan_terms.apr_in_bps as u128) * (loan_terms.payment_freq_in_secs as u128) * RATE_SCALE
+            / (10_000 * SECS_PER_YEAR)
+    }
+
+    /// Fixed amortised payment P = principal * i * (1+i)^N / ((1+i)^N - 1), in whole token units,
+    /// rounded up (so every period covers its interest and the final period absorbs the residual).
+    /// i == 0 (no interest) -> equal principal installments, rounded up. Works for any values.
+    #[contract_library_method]
+    fn amortised_payment(principal: u128, i: u128, n: u32) -> u128 {
+        if i == 0 {
+            ceil_div(principal, n as u128)
+        } else {
+            // pow = (1+i)^N in RATE_SCALE fixed point (loop bounded to MAX_PAYMENTS, gated on j < n).
+            let one_plus_i = RATE_SCALE + i;
+            let mut pow = RATE_SCALE;
+            for j in 0..MAX_PAYMENTS {
+                if j < n {
+                    pow = pow * one_plus_i / RATE_SCALE;
+                }
+            }
+            // P = principal * i * pow / (RATE_SCALE * (pow - RATE_SCALE)). Multiply BEFORE any divide so
+            // a small principal*i (e.g. a tiny daily rate where principal*i < RATE_SCALE) is not
+            // truncated to zero. u128 has ample headroom: principal*i*pow stays well under 2^128.
+            let num = principal * i * pow;
+            let den = RATE_SCALE * (pow - RATE_SCALE);
+            ceil_div(num, den)
+        }
+    }
+
+    /// Walk the declining balance and return the k-th (1-based) payment's (amount_due,
+    /// principal_portion). Interest accrues in RATE_SCALE-scaled units and is only charged in whole
+    /// token units as the cumulative accrual crosses a unit boundary, carrying the sub-unit remainder
+    /// (so high-frequency low-rate loans accrue their true interest instead of flooring to zero each
+    /// period). Each period's principal is capped at the outstanding balance, so the schedule can
+    /// never overdraw; the final period clears whatever balance remains.
+    #[contract_library_method]
+    fn payment_split(principal: u128, i: u128, payment: u128, n: u32, k: u32) -> (u128, u128) {
+        let mut balance = principal;
+        let mut accrued: u128 = 0; // interest accrued so far, RATE_SCALE-scaled
+        let mut charged: u128 = 0; // whole-unit interest charged so far
+        let mut due: u128 = 0;
+        let mut principal_portion: u128 = 0;
+        for j in 0..MAX_PAYMENTS {
+            let period = j + 1; // 1-based
+            if period <= n {
+                accrued += balance * i;
+                let interest = accrued / RATE_SCALE - charged; // newly-crossed whole units
+                charged += interest;
+                let want = if period == n {
+                    balance
+                } else if payment > interest {
+                    payment - interest
+                } else {
+                    0
+                };
+                let p = if want < balance { want } else { balance };
+                let d = if period == n { balance + interest } else { interest + p };
+                if period == k {
+                    due = d;
+                    principal_portion = p;
+                }
+                balance -= p;
+            }
+        }
+        (due, principal_portion)
+    }
+
+    /// Sum of every payment over the life of the loan (principal + total interest). Same carry+clamp
+    /// walk as payment_split, so the figures agree.
+    #[contract_library_method]
+    fn total_owed_amount(principal: u128, i: u128, payment: u128, n: u32) -> u128 {
+        let mut balance = principal;
+        let mut accrued: u128 = 0;
+        let mut charged: u128 = 0;
+        let mut total: u128 = 0;
+        for j in 0..MAX_PAYMENTS {
+            let period = j + 1;
+            if period <= n {
+                accrued += balance * i;
+                let interest = accrued / RATE_SCALE - charged;
+                charged += interest;
+                let want = if period == n {
+                    balance
+                } else if payment > interest {
+                    payment - interest
+                } else {
+                    0
+                };
+                let p = if want < balance { want } else { balance };
+                let d = if period == n { balance + interest } else { interest + p };
+                total = total + d;
+                balance -= p;
+            }
+        }
+        total
+    }
+
+    /// Derive the amortised repayment schedule from loan terms. Pure + deterministic, so draw_down
+    /// (validation) and repay (recomputation) always agree. Works for ANY principal/rate/term: the
+    /// final payment absorbs the rounding residual so the balance clears to exactly zero.
     #[contract_library_method]
     fn compute_schedule(loan_terms: LoanTerms) -> LoanSchedule {
-        // Enforce divisibility for now so we don't need to mess with any rounding
         assert(loan_terms.payment_freq_in_secs != 0, "Payment frequency cannot be 0");
         assert(
             loan_terms.loan_duration_in_secs % loan_terms.payment_freq_in_secs == 0,
@@ -335,24 +464,138 @@ pub contract Lending {
         let number_of_payments: u32 =
             (loan_terms.loan_duration_in_secs / loan_terms.payment_freq_in_secs) as u32;
         assert(number_of_payments > 0, "loan duration shorter than one payment period");
-        assert(
-            loan_terms.principal % (number_of_payments as u128) == 0,
-            "principal not divisible by payments",
-        );
-        // loan_duration_in_years = loan_terms.loan_duration_in_secs / SECS_PER_YEAR
-        // Interest = principal * apr_in_bps / 10_000 * loan_duration_in_years
-        // Because of integer truncation issues we re-formulate into single equation (still an issue for large principals)
-        let interest = loan_terms.principal
-            * (loan_terms.apr_in_bps as u128)
-            * (loan_terms.loan_duration_in_secs as u128)
-            / (10_000 * SECS_PER_YEAR);
-        let total_owed = loan_terms.principal + interest;
-        LoanSchedule {
-            number_of_payments,
-            total_owed,
-            repayment_amount: total_owed / (number_of_payments as u128),
-            principal_per_repayment: loan_terms.principal / (number_of_payments as u128),
+        assert(number_of_payments <= MAX_PAYMENTS, "too many payments");
+        let i = periodic_rate_scaled(loan_terms);
+        let payment = amortised_payment(loan_terms.principal, i, number_of_payments);
+        let total_owed = total_owed_amount(loan_terms.principal, i, payment, number_of_payments);
+        LoanSchedule { number_of_payments, periodic_rate_scaled: i, payment, total_owed }
+    }
+
+    /// Amortisation invariants on a deliberately NON-divisible loan: principal not divisible by the
+    /// number of payments, and an APR that produces a non-terminating periodic rate. We assert the
+    /// per-period principal portions telescope to exactly the principal (so the vault accounting and
+    /// the declining balance both clear to zero) and that the dues sum to total_owed.
+    #[test]
+    fn amortisation_clears_exactly_non_divisible() {
+        // 7 monthly payments (month = year/12), 12.34% APR, principal 1000 (not divisible by 7).
+        let month: u64 = SECS_PER_YEAR as u64 / 12;
+        let loan_terms = LoanTerms {
+            principal: 1000,
+            apr_in_bps: 1234,
+            loan_duration_in_secs: month * 7,
+            payment_freq_in_secs: month,
+        };
+        let schedule = compute_schedule(loan_terms);
+        assert(schedule.number_of_payments == 7, "expected 7 payments");
+        // Concrete values pinned against the TS mirror (app/src/data/loanSchedule.ts) for the SAME
+        // inputs, proving byte-for-byte parity of the two integer implementations.
+        assert(schedule.periodic_rate_scaled == 10283333, "periodic rate must match the TS mirror");
+        assert(schedule.payment == 149, "fixed payment must match the TS mirror");
+        assert(schedule.total_owed == 1041, "total owed must match the TS mirror");
+
+        let mut principal_sum: u128 = 0;
+        let mut due_sum: u128 = 0;
+        for k in 1..8 {
+            let (due, principal_portion) = payment_split(
+                loan_terms.principal,
+                schedule.periodic_rate_scaled,
+                schedule.payment,
+                schedule.number_of_payments,
+                k,
+            );
+            assert(due > 0, "every payment is positive");
+            assert(principal_portion <= due, "principal portion cannot exceed the payment");
+            principal_sum += principal_portion;
+            due_sum += due;
         }
+        // Principal portions clear the balance to exactly zero (no dust, no overrun).
+        assert(principal_sum == loan_terms.principal, "principal portions must sum to principal");
+        // Dues sum to the advertised total owed.
+        assert(due_sum == schedule.total_owed, "dues must sum to total_owed");
+        // There is interest, so the borrower repays more than the principal.
+        assert(schedule.total_owed > loan_terms.principal, "amortised loan accrues interest");
+    }
+
+    /// Zero-interest loan: payment is principal split as evenly as possible (ceil), final period
+    /// absorbs the smaller residual, and the portions still clear to exactly the principal.
+    #[test]
+    fn amortisation_zero_interest_clears_exactly() {
+        let month: u64 = SECS_PER_YEAR as u64 / 12;
+        let loan_terms = LoanTerms {
+            principal: 1000,
+            apr_in_bps: 0,
+            loan_duration_in_secs: month * 3,
+            payment_freq_in_secs: month,
+        };
+        let schedule = compute_schedule(loan_terms);
+        assert(schedule.periodic_rate_scaled == 0, "zero apr => zero periodic rate");
+        assert(schedule.total_owed == loan_terms.principal, "zero interest => owe only principal");
+
+        let mut principal_sum: u128 = 0;
+        for k in 1..4 {
+            let (_due, principal_portion) = payment_split(
+                loan_terms.principal,
+                schedule.periodic_rate_scaled,
+                schedule.payment,
+                schedule.number_of_payments,
+                k,
+            );
+            principal_sum += principal_portion;
+        }
+        assert(principal_sum == loan_terms.principal, "principal portions must sum to principal");
+    }
+
+    /// Small, high-frequency loan: $1000 over 30 daily payments at 7.2% APR. The per-period interest
+    /// (~$0.20) is below one whole token unit, so a naive per-period floor would charge ZERO interest
+    /// and (via the old formula) even a $0 payment. The carry-remainder accrual captures the true
+    /// interest, and the payment is the amortised installment. Pinned against the TS mirror.
+    #[test]
+    fn amortisation_small_daily_accrues_carried_interest() {
+        let day: u64 = 86_400;
+        let loan_terms = LoanTerms {
+            principal: 1000,
+            apr_in_bps: 720,
+            loan_duration_in_secs: day * 30,
+            payment_freq_in_secs: day,
+        };
+        let schedule = compute_schedule(loan_terms);
+        assert(schedule.number_of_payments == 30, "expected 30 daily payments");
+        assert(schedule.payment == 34, "payment must be the amortised installment, never zero");
+        assert(schedule.total_owed == 1003, "carried interest must be charged (total owed > principal)");
+
+        let mut principal_sum: u128 = 0;
+        for j in 0..30 {
+            let (due, principal_portion) =
+                payment_split(1000, schedule.periodic_rate_scaled, schedule.payment, 30, j + 1);
+            assert(due > 0, "every daily payment is positive");
+            principal_sum += principal_portion;
+        }
+        assert(principal_sum == 1000, "principal portions must sum to principal");
+    }
+
+    /// Tiny principal whose rounded payment would overshoot: $50 over 30 daily payments. The balance
+    /// is exhausted before the final period, so later periods clamp to zero rather than overdrawing
+    /// (which would panic on u128 subtraction). Principal still telescopes to exactly the loan amount.
+    #[test]
+    fn amortisation_tiny_principal_finishes_without_overdraw() {
+        let day: u64 = 86_400;
+        let loan_terms = LoanTerms {
+            principal: 50,
+            apr_in_bps: 720,
+            loan_duration_in_secs: day * 30,
+            payment_freq_in_secs: day,
+        };
+        let schedule = compute_schedule(loan_terms);
+        assert(schedule.payment == 2, "payment is ceil(principal / payments)");
+        assert(schedule.total_owed == 50, "interest below one unit per period rounds away here");
+
+        let mut principal_sum: u128 = 0;
+        for j in 0..30 {
+            let (_due, principal_portion) =
+                payment_split(50, schedule.periodic_rate_scaled, schedule.payment, 30, j + 1);
+            principal_sum += principal_portion;
+        }
+        assert(principal_sum == 50, "principal portions must sum to principal, with no overdraw");
     }
 
 }

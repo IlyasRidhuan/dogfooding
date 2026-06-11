@@ -20,6 +20,8 @@ await wallet.createSchnorrAccount(admin.secret, admin.salt);
 import {TokenContract} from './artifacts/Token';
 import { LendingContract } from "./artifacts/Lending";
 import { VaultContract } from "./artifacts/Vault";
+import { ReputationContract } from "./artifacts/Reputation";
+import { CreditAgencyContract } from "./artifacts/CreditAgency";
 
 
 const adminAddress = admin.address;
@@ -42,10 +44,25 @@ const { contract: vault } = await VaultContract.deploy(
 ).send({from: adminAddress});
 console.log("Vault deployed to: ", vault.address);
 
-// Deploy Lending
+// Deploy Reputation, then the Credit Agency connected to it.
+const { contract: reputation } = await ReputationContract.deploy(
+    wallet,
+    adminAddress,
+).send({from: adminAddress});
+console.log("Reputation deployed to: ", reputation.address);
+
+const { contract: creditAgency } = await CreditAgencyContract.deploy(
+    wallet,
+    adminAddress,
+    reputation.address,
+).send({from: adminAddress});
+console.log("Credit Agency deployed to: ", creditAgency.address);
+
+// Deploy Lending (connected to the credit agency, not reputation directly).
 const { contract: lending } = await LendingContract.deploy(
     wallet,
     vault.address,
+    creditAgency.address,
 ).send({from: adminAddress});
 console.log("Lending deployed to: ", lending.address);
 

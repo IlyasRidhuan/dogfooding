@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { T, F } from '@/tokens';
+import { T, F, type LoanStatus } from '@/tokens';
 import {
   Chrome,
   GhostBtn,
@@ -10,12 +11,50 @@ import {
   Stat,
   StatusBadge,
 } from '@/components';
+import type { Loan } from '@/data/types';
+import { fetchLoanById, fmtAddr } from '@/data/loans';
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
+import { useAztec } from '@/aztec/AztecProvider';
 
 export function PayScreen() {
   const nav = useNavigate();
   const { loanId } = useParams<{ loanId: string }>();
   const id = loanId ?? FEATURED_LOAN.id;
+  const { accounts, lending, token } = useAztec();
+
+  // Real loan read from the contract (null while loading / not found -> fixture fallback), plus the
+  // borrower's spendable USDC balance (private — disbursed loans land in the private account).
+  const [loan, setLoan] = useState<Loan | null>(null);
+  const [borrowerBal, setBorrowerBal] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const owner = accounts.borrower.address;
+    fetchLoanById(lending, owner, id)
+      .then((l) => !cancelled && setLoan(l))
+      .catch(() => {});
+    token.methods
+      .balance_of_private(owner)
+      .simulate({ from: owner })
+      .then((s) => !cancelled && setBorrowerBal(Number((s as { result?: unknown }).result ?? s)))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, token, accounts, id]);
+
+  const L = loan ?? FEATURED_LOAN;
+  const nextPrincipal = L.nextPaymentPrincipal ?? NEXT_PAYMENT.principal;
+  const nextInterest = L.nextPaymentInterest ?? NEXT_PAYMENT.interest;
+  const payAmount = nextPrincipal + nextInterest;
+  const [payWhole, payCents] = payAmount.toFixed(2).split('.');
+  const afterRemaining = Math.max(0, L.remaining - nextPrincipal);
+  const afterPaymentsLeft = Math.max(0, L.paymentsTotal - L.paymentsMade - 1);
+  const afterNextDue = (L.afterNextDueDate ?? NEXT_PAYMENT.afterNextDue) || '—';
+  const afterFinal = L.finalPaymentDate || NEXT_PAYMENT.afterFinal;
+  const borrowerAddr = fmtAddr(accounts.borrower.address.toString());
+  const available = borrowerBal ?? WALLET.balance;
+  const month = (L.nextDueDate || '').split(' ')[0];
+
   return (
     <Chrome tab="UNRUGD — make a payment" url={`unrugd.xyz/loans/${id}/pay`} navActive="loans">
       <div
@@ -38,7 +77,7 @@ export function PayScreen() {
                 textTransform: 'uppercase',
               }}
             >
-              Loans / №{id} / Pay
+              Loans / №{L.id} / Pay
             </div>
             <h1
               style={{
@@ -51,7 +90,7 @@ export function PayScreen() {
                 margin: '6px 0 0',
               }}
             >
-              June payment.
+              {month ? `${month} payment.` : 'Make a payment.'}
             </h1>
           </div>
           <div
@@ -76,16 +115,16 @@ export function PayScreen() {
             </span>
             <br />
             <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text, letterSpacing: '0.02em' }}>
-              {WALLET.borrower}
+              {borrowerAddr}
             </span>
             <br />
-            <span style={{ color: T.text }}>${WALLET.balance.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>${available.toLocaleString()} USDC available</span>
           </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <SectionOpener label={`Loan №${FEATURED_LOAN.id} · ${FEATURED_LOAN.label}`}>
-            <StatusBadge status="on-track" />
+          <SectionOpener label={`Loan №${L.id} · ${L.label}`}>
+            <StatusBadge status={L.status as LoanStatus} />
           </SectionOpener>
           <div
             style={{
@@ -118,7 +157,7 @@ export function PayScreen() {
                   color: T.text,
                 }}
               >
-                ${FEATURED_LOAN.remaining.toLocaleString()}
+                ${L.remaining.toLocaleString()}
               </div>
             </div>
             <div>
@@ -134,12 +173,12 @@ export function PayScreen() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds />
+                <ProgressDiamonds total={L.paymentsTotal} paid={L.paymentsMade} />
               </div>
             </div>
-            <Stat label="paid" value="$2,235" sub="3 of 18" />
-            <Stat label="monthly" value="$745.20" />
-            <Stat label="rate" value="7.2%" sub="fixed" />
+            <Stat label="paid" value={`$${L.paidAmount.toLocaleString()}`} sub={`${L.paymentsMade} of ${L.paymentsTotal}`} />
+            <Stat label="monthly" value={`$${L.monthlyPayment.toLocaleString()}`} />
+            <Stat label="rate" value={`${L.rate}%`} sub="fixed" />
           </div>
         </div>
 
@@ -177,7 +216,7 @@ export function PayScreen() {
                   color: T.text,
                 }}
               >
-                $745<span style={{ fontSize: 54, letterSpacing: '-0.03em' }}>.20</span>
+                ${payWhole}<span style={{ fontSize: 54, letterSpacing: '-0.03em' }}>.{payCents}</span>
               </div>
               <div
                 style={{
@@ -188,7 +227,7 @@ export function PayScreen() {
                   marginTop: 6,
                 }}
               >
-                USDC · due Jun 16, 2026
+                USDC · due {L.nextDueDate || '—'}
               </div>
             </div>
             <div style={{ height: 1, background: T.rule, margin: '14px 0' }} />
@@ -203,15 +242,15 @@ export function PayScreen() {
               }}
             >
               <span style={{ color: T.stone }}>Principal</span>
-              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${NEXT_PAYMENT.principal.toFixed(2)}</span>
+              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${nextPrincipal.toFixed(2)}</span>
               <span style={{ color: T.stone }}>Interest</span>
-              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${NEXT_PAYMENT.interest.toFixed(2)}</span>
+              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${nextInterest.toFixed(2)}</span>
               <span style={{ color: T.stone }}>
                 Network fee
               </span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>$0.00</span>
               <span style={{ color: T.stone }}>From</span>
-              <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text }}>{WALLET.borrower}</span>
+              <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text }}>{borrowerAddr}</span>
             </div>
             <div style={{ marginTop: 18, display: 'flex', gap: 8 }}>
               <PrimaryBtn onClick={() => nav(`/loans/${id}/pay/done`)}>Send Payment</PrimaryBtn>
@@ -230,13 +269,13 @@ export function PayScreen() {
                 gap: 10,
               }}
             >
-              <KV label="Remaining" value={`$${NEXT_PAYMENT.afterRemaining.toLocaleString()}`} big />
+              <KV label="Remaining" value={`$${afterRemaining.toLocaleString()}`} big />
               <KV
                 label="Payments left"
-                value={`${NEXT_PAYMENT.afterPaymentsLeft} of ${NEXT_PAYMENT.afterPaymentsTotal}`}
+                value={`${afterPaymentsLeft} of ${L.paymentsTotal}`}
               />
-              <KV label="Next due" value={NEXT_PAYMENT.afterNextDue} />
-              <KV label="Final payment" value={NEXT_PAYMENT.afterFinal} />
+              <KV label="Next due" value={afterNextDue} />
+              <KV label="Final payment" value={afterFinal} />
             </div>
             <div
               style={{

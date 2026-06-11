@@ -163,19 +163,6 @@ export const PROOF_ROWS: Array<ProofSource & { via: string }> = [
   { key: 'tax',      name: 'Tax filings',       via: 'IRS transcript',        status: 'upload',  detail: 'most recent return',    weight: 5, desc: '' },
 ];
 
-/* Quote used by L1/L2/L3 — the canonical numbers from the design. */
-export const QUOTE = {
-  amount: 12500,
-  termMonths: 18,
-  cadence: 'Monthly' as 'Daily' | 'Weekly' | 'Monthly',
-  rate: 7.2,
-  monthly: 745.20,
-  totalInterest: 913.60,
-  firstPayment: 'Jun 16',
-  lastPayment: 'Nov 16, 2027',
-  name: 'Studio runway, Q3',
-};
-
 export const NEXT_PAYMENT = {
   loanId: 'L-0182',
   loanLabel: 'Studio runway, Q3',

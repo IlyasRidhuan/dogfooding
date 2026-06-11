@@ -18,6 +18,15 @@ export interface Loan {
   nextDueDate: string;
   finalPaymentDate: string;
   status: LoanStatus;
+  // Total amount repaid over the life of the loan and the interest portion of it (principal + interest
+  // = totalOwed). Derived from the amortised schedule; optional so the seeded fixtures don't need them.
+  totalOwed?: number;
+  totalInterest?: number;
+  // The NEXT scheduled payment's split (0 when settled), derived from the amortised schedule — used by
+  // the pay/receipt screens. afterNextDueDate is the due date of the payment AFTER the upcoming one.
+  nextPaymentPrincipal?: number;
+  nextPaymentInterest?: number;
+  afterNextDueDate?: string;
   graceRemainingDays?: number;
   overdueAmount?: number;
   overdueMissedDate?: string;

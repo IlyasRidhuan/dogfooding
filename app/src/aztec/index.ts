@@ -21,6 +21,7 @@ import { TokenContract } from './artifacts/Token';
 import { LendingContract } from './artifacts/Lending';
 import { VaultContract } from './artifacts/Vault';
 import { ReputationContract } from './artifacts/Reputation';
+import { CreditAgencyContract } from './artifacts/CreditAgency';
 import { Fr } from '@aztec/aztec.js/fields';
 import { AZTEC_NODE_URL } from './config';
 import tierTree from './tierTree.json';
@@ -36,6 +37,7 @@ export interface AztecEnv {
   vault: VaultContract;
   lending: LendingContract;
   reputation: ReputationContract;
+  creditAgency: CreditAgencyContract;
 }
 
 // Namespaces the localStorage entry holding the deployed contract addresses. Bump the version suffix
@@ -50,6 +52,7 @@ interface CachedAddresses {
   vault: string;
   lending: string;
   reputation: string;
+  creditAgency: string;
 }
 
 function loadCachedAddresses(): CachedAddresses | null {
@@ -104,10 +107,16 @@ async function bootstrapAztec(): Promise<AztecEnv> {
       const vault = VaultContract.at(AztecAddress.fromString(cached.vault), wallet);
       const lending = LendingContract.at(AztecAddress.fromString(cached.lending), wallet);
       const reputation = ReputationContract.at(AztecAddress.fromString(cached.reputation), wallet);
-      // Validity probe — a cheap public view. Throws if the sandbox restarted
-      // and these contracts no longer exist (or the ABI changed), in which case we redeploy.
-      await vault.methods.asset().simulate({ from });
-      return { wallet, accounts, token, shares, vault, lending, reputation };
+      const creditAgency = CreditAgencyContract.at(
+        AztecAddress.fromString(cached.creditAgency),
+        wallet,
+      );
+      // Validity probe — a cheap public view. Throws if the sandbox restarted and these contracts no
+      // longer exist, OR if the cached deploy predates a contract change, in which case we redeploy.
+      // Probing a RECENTLY-ADDED method (total_value_of_loans) means an older cached vault — which also
+      // implies stale lending bytecode — fails here and triggers a fresh redeploy without a cache bump.
+      await vault.methods.total_value_of_loans().simulate({ from });
+      return { wallet, accounts, token, shares, vault, lending, reputation, creditAgency };
     } catch {
       clearCachedAddresses();
     }
@@ -144,8 +153,20 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   });
   await reputation.methods.set_tier_root(Fr.fromString(tierTree.root)).send({ from });
 
-  // Finish wiring the vault and lending contracts.
-  const { contract: lending } = await LendingContract.deploy(wallet, vault.address).send({ from });
+  // Credit agency: admin deploys it connected to the reputation contract. The lending pool gates
+  // borrowing through the agency (which owns the reputation relationship), not reputation directly.
+  const { contract: creditAgency } = await CreditAgencyContract.deploy(
+    wallet,
+    admin.address,
+    reputation.address,
+  ).send({ from });
+
+  // Finish wiring the vault and lending contracts. Lending connects to the credit agency.
+  const { contract: lending } = await LendingContract.deploy(
+    wallet,
+    vault.address,
+    creditAgency.address,
+  ).send({ from });
   await vault.methods.set_shares_token(shares.address).send({ from });
   await vault.methods.set_lending_contract(lending.address).send({ from });
 
@@ -155,9 +176,10 @@ async function bootstrapAztec(): Promise<AztecEnv> {
     vault: vault.address.toString(),
     lending: lending.address.toString(),
     reputation: reputation.address.toString(),
+    creditAgency: creditAgency.address.toString(),
   });
 
-  return { wallet, accounts, token, shares, vault, lending, reputation };
+  return { wallet, accounts, token, shares, vault, lending, reputation, creditAgency };
 }
 
 /* Memoise so a remount / React StrictMode double-invoke doesn't boot twice. */

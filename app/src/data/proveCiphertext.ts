@@ -15,9 +15,11 @@
  * so the main document is isolated and `proveCiphertextInPage` threads in-page with no popup.
  * `proveCiphertextAttestation` is a thin UI-less wrapper kept for the dev-console benchmark. */
 
-import { Barretenberg, UltraHonkBackend } from '@aztec/bb.js';
+import { Barretenberg, UltraHonkBackend, UltraHonkVerifierBackend } from '@aztec/bb.js';
 import initAbi, { abiEncode, type Abi } from '@aztec/noir-noirc_abi';
 import initAcvm, { executeProgram, compressWitnessStack } from '@aztec/noir-acvm_js';
+
+import { loadVk, saveVk } from './vkCache';
 
 import tier100 from '@/circuits/zktls_credit_attestation_100.json';
 import tier1000 from '@/circuits/zktls_credit_attestation_1000.json';
@@ -112,14 +114,69 @@ export interface CiphertextProof {
   vkFields: string[];
   proofFields: string[];
   vkHash: string;
-  /** wall-clock timings (ms) for the benchmark */
-  timings: { witnessMs: number; proveMs: number; verifyMs: number; totalMs: number };
+  /** wall-clock timings (ms) for the benchmark. vkBuildMs is the one-time VK build (0 on cache hit). */
+  timings: { witnessMs: number; proveMs: number; vkBuildMs: number; verifyMs: number; totalMs: number };
 }
 
 // Field counts the reputation contract's fixed-size arrays require (bb v4.3.0): ULTRA_VK_LENGTH = 115,
 // RECURSIVE_ZK_PROOF_LENGTH = 500.
 const VK_FIELD_COUNT = 115;
 const ZK_PROOF_FIELD_COUNT = 500;
+
+// bb.js proof settings for the 'noir-recursive' verifierTarget (mirrors getProofSettingsFromOptions).
+// Used by the low-level fast-prove path below; must match the option passed everywhere else here.
+const NOIR_RECURSIVE_SETTINGS = {
+  ipaAccumulation: false,
+  oracleHashType: 'poseidon2',
+  disableZk: false,
+  optimizedSolidityVerifier: false,
+} as const;
+
+// Native gzip inflate (the witness is gzipped by compressWitnessStack; bb.js ungzips it internally).
+async function gunzip(data: Uint8Array): Promise<Uint8Array> {
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  void writer.write(new Uint8Array(data)); // fresh ArrayBuffer-backed copy (satisfies BufferSource)
+  void writer.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+
+const u8ToHex = (b: Uint8Array): string => {
+  let h = '';
+  for (const x of b) h += x.toString(16).padStart(2, '0');
+  return '0x' + h;
+};
+
+/* FAST PROVE PATH — reaches into bb.js internals on purpose.
+ *
+ * UltraHonkBackend.generateProof calls the low-level `circuitProve` with an EMPTY verification key
+ * ("Empty VK - lower performance"), so the prover re-derives the VK from the ~1M-gate circuit on every
+ * proof. Feeding it the PRECOMPUTED (cached) VK skips that re-derivation. There is no public hook to do
+ * this, so we call `api.circuitProve` directly with the cached VK + the backend's (private) uncompressed
+ * bytecode. This is coupled to bb.js internals (field name, circuitProve shape, settings); a bb.js
+ * upgrade may break it, so the caller falls back to the supported generateProof on any error. */
+async function proveWithPrecomputedVk(
+  api: Barretenberg,
+  backend: UltraHonkBackend,
+  compressedWitness: Uint8Array,
+  vkBytes: Uint8Array,
+): Promise<{ proof: Uint8Array; publicInputs: string[] }> {
+  const uncompressed = (backend as unknown as { acirUncompressedBytecode: Uint8Array })
+    .acirUncompressedBytecode;
+  const witness = await gunzip(compressedWitness);
+  const lowLevel = api as unknown as {
+    circuitProve: (cmd: unknown) => Promise<{ proof: Uint8Array[]; publicInputs: Uint8Array[] }>;
+  };
+  const { proof, publicInputs } = await lowLevel.circuitProve({
+    witness,
+    circuit: { name: 'circuit', bytecode: uncompressed, verificationKey: vkBytes },
+    settings: NOIR_RECURSIVE_SETTINGS,
+  });
+  // Flatten the Fr[] proof to bytes and hex-encode the public inputs, exactly as generateProof does.
+  const flat = new Uint8Array(proof.length * 32);
+  proof.forEach((fr, i) => flat.set(fr, i * 32));
+  return { proof: flat, publicInputs: publicInputs.map(u8ToHex) };
+}
 
 /** Coarse, honest progress stages the prover crosses in order. The ProvingModal subscribes to these
  *  to advance its visible proving steps; the names mirror the stage= log markers below. */
@@ -179,23 +236,79 @@ export async function proveCiphertextInPage(
   const opts = { verifierTarget: 'noir-recursive' as const };
   // bytecodeLen fingerprints WHICH circuit is loaded, so the log can't go stale: if this number
   // changes, the bundled circuit changed.
+  // The VK is deterministic per circuit and expensive to derive (commitments to all ~1M circuit
+  // polynomials). We cache it in IndexedDB and reuse it for BOTH proving and verifying:
+  //  - PROVING: bb.js's generateProof passes an empty VK ("lower performance"), re-deriving it each
+  //    time; feeding the cached VK to the low-level prover skips that.
+  //  - VERIFYING: UltraHonkVerifierBackend takes the VK directly (no recompute).
+  // Loaded BEFORE proving so the prover can use it; on a miss we prove the normal way and cache after.
+  const vkKey = `tier${tier}.len${circuit.bytecode.length}`;
+  const tVk0 = performance.now();
+  let cachedVk = await loadVk(vkKey);
+  console.log(
+    `[proveCiphertext] VK ${cachedVk ? 'cache HIT' : 'cache MISS'} (lookup ${Math.round(performance.now() - tVk0)}ms)`,
+  );
+
   onStage?.('prove');
   console.log(`[proveCiphertext] stage=prove (UltraHonk; bytecodeLen=${circuit.bytecode.length})`);
-  const { proof, publicInputs } = await backend.generateProof(compressed, opts).catch((e) => {
-    console.error('[proveCiphertext] FAILED at stage=prove (bb.js):', e);
-    throw e;
-  });
+  let proof: Uint8Array;
+  let publicInputs: string[];
+  let provePath: string;
+  if (cachedVk) {
+    // Fast path: prove with the precomputed VK. Fall back to the supported API if the internal path
+    // ever breaks (a bb.js upgrade) — proving must never fail just because the optimization does.
+    try {
+      ({ proof, publicInputs } = await proveWithPrecomputedVk(api, backend, compressed, cachedVk.bytes));
+      provePath = 'precomputed-VK (fast)';
+    } catch (e) {
+      console.warn('[proveCiphertext] precomputed-VK prove path failed; falling back to generateProof', e);
+      ({ proof, publicInputs } = await backend.generateProof(compressed, opts));
+      provePath = 'fallback (generateProof)';
+    }
+  } else {
+    // First proof for this circuit: no cached VK yet, so prove the normal (empty-VK) way.
+    ({ proof, publicInputs } = await backend.generateProof(compressed, opts).catch((e) => {
+      console.error('[proveCiphertext] FAILED at stage=prove (bb.js):', e);
+      throw e;
+    }));
+    provePath = 'first-run (empty VK)';
+  }
   const t2 = performance.now();
-  onStage?.('verify');
-  const verified = await backend.verifyProof({ proof, publicInputs }, opts);
-  const t3 = performance.now();
+  console.log(`[proveCiphertext] stage=prove done in ${Math.round(t2 - t1)}ms · path=${provePath}`);
 
-  const { vkAsFields, vkHash } = await backend.generateRecursiveProofArtifacts(
-    proof,
-    publicInputs.length,
+  onStage?.('verify');
+
+  // On a cache miss, build + cache the VK now (one-time). This is verification-key SETUP, not the
+  // verify itself, so it's timed separately (vkBuildMs) and not counted in verifyMs. The verify stage
+  // covers it for the UI, since on a first run there's no cached VK to verify against yet.
+  // generateRecursiveProofArtifacts gives the authoritative vkFields/vkHash the on-chain submission
+  // expects; getVerificationKey gives the raw bytes the fast prover + verifier need.
+  let vkBuildMs = 0;
+  if (!cachedVk) {
+    const tc0 = performance.now();
+    const bytes = await backend.getVerificationKey(opts);
+    const { vkAsFields, vkHash } = await backend.generateRecursiveProofArtifacts(
+      proof,
+      publicInputs.length,
+      opts,
+    );
+    cachedVk = { bytes, vkFields: vkAsFields, vkHash };
+    await saveVk(vkKey, cachedVk);
+    vkBuildMs = Math.round(performance.now() - tc0);
+    console.log(`[proveCiphertext] built + cached VK in ${vkBuildMs}ms (ONE-TIME; future proofs skip this)`);
+  }
+
+  const tVerify0 = performance.now();
+  const verified = await new UltraHonkVerifierBackend(api).verifyProof(
+    { proof, publicInputs, verificationKey: cachedVk.bytes },
     opts,
   );
-  const vkFields = vkAsFields.map((f) => (f.startsWith('0x') ? f : '0x' + f));
+  const t3 = performance.now();
+  const verifyMs = Math.round(t3 - tVerify0);
+  console.log(`[proveCiphertext] stage=verify done in ${verifyMs}ms (precomputed VK)`);
+
+  const vkHash = cachedVk.vkHash;
+  const vkFields = cachedVk.vkFields.map((f) => (f.startsWith('0x') ? f : '0x' + f));
   const proofFields = bytesToFieldHexes(proof);
   if (vkFields.length !== VK_FIELD_COUNT)
     console.warn(`[proveCiphertext] vk has ${vkFields.length} fields, expected ${VK_FIELD_COUNT}`);
@@ -207,11 +320,12 @@ export async function proveCiphertextInPage(
   const timings = {
     witnessMs: Math.round(t1 - t0),
     proveMs: Math.round(t2 - t1),
-    verifyMs: Math.round(t3 - t2),
+    vkBuildMs,
+    verifyMs,
     totalMs: Math.round(t3 - t0),
   };
   console.log(
-    `[proveCiphertext] verified=${verified} | witness ${timings.witnessMs}ms · prove ${timings.proveMs}ms · verify ${timings.verifyMs}ms · total ${timings.totalMs}ms`,
+    `[proveCiphertext] verified=${verified} | witness ${timings.witnessMs}ms · prove ${timings.proveMs}ms · vk-build ${timings.vkBuildMs}ms (one-time) · verify ${timings.verifyMs}ms · total ${timings.totalMs}ms`,
   );
 
   return { tier, verified, publicInputs, proof, vkFields, proofFields, vkHash, timings };

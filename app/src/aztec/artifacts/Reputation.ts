@@ -104,7 +104,7 @@ tier_root: {
       slot: new Fr(2n),
     },
 admin: {
-      slot: new Fr(6n),
+      slot: new Fr(4n),
     }
       } as ContractStorageLayout<'reputation_notes' | 'tier_root' | 'admin'>;
     }
@@ -119,8 +119,8 @@ admin: {
     /** get_tier_root() */
     get_tier_root: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** new_attestation(secret_reputation_id: field, reputation_source_id: integer, score: integer, vk: array, proof: array, public_inputs: array, key_hash: field, leaf_index: field, sibling_path: array) */
-    new_attestation: ((secret_reputation_id: FieldLike, reputation_source_id: (bigint | number), score: (bigint | number), vk: FieldLike[], proof: FieldLike[], public_inputs: FieldLike[], key_hash: FieldLike, leaf_index: FieldLike, sibling_path: FieldLike[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** new_attestation(secret_reputation_id: field, reputation_source_id: integer, vk: array, proof: array, public_inputs: array, key_hash: field, leaf_index: field, sibling_path: array) */
+    new_attestation: ((secret_reputation_id: FieldLike, reputation_source_id: (bigint | number), vk: FieldLike[], proof: FieldLike[], public_inputs: FieldLike[], key_hash: FieldLike, leaf_index: FieldLike, sibling_path: FieldLike[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -128,8 +128,8 @@ admin: {
     /** public_dispatch(selector: field) */
     public_dispatch: ((selector: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** replace_attestation(secret_reputation_id: field, reputation_source_id: integer, score: integer, vk: array, proof: array, public_inputs: array, key_hash: field, leaf_index: field, sibling_path: array) */
-    replace_attestation: ((secret_reputation_id: FieldLike, reputation_source_id: (bigint | number), score: (bigint | number), vk: FieldLike[], proof: FieldLike[], public_inputs: FieldLike[], key_hash: FieldLike, leaf_index: FieldLike, sibling_path: FieldLike[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** replace_attestation(secret_reputation_id: field, reputation_source_id: integer, vk: array, proof: array, public_inputs: array, key_hash: field, leaf_index: field, sibling_path: array) */
+    replace_attestation: ((secret_reputation_id: FieldLike, reputation_source_id: (bigint | number), vk: FieldLike[], proof: FieldLike[], public_inputs: FieldLike[], key_hash: FieldLike, leaf_index: FieldLike, sibling_path: FieldLike[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** set_tier_root(new_root: field) */
     set_tier_root: ((new_root: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

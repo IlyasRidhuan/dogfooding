@@ -1,7 +1,7 @@
 // Builds the authorized-tier Merkle tree for reputation.set_tier_root and writes the root +
 // per-tier membership paths to the app (app/src/aztec/tierTree.json).
 //
-// Leaves = poseidon2([source_id, vk_hash, score]) at indices 0..; empty slots are 0. Internal
+// Leaves = poseidon2([source_id, vk_hash]) at indices 0..; empty slots are 0. Internal
 // nodes = poseidon2([left, right]). This MUST match the reputation contract's leaf composition
 // and `merkle_root_from_path` (poseidon2, depth 8). vk_hashes are derived from the compiled tier
 // circuits via `aztec-bb write_vk`, so the tree stays in sync with the circuits.
@@ -26,8 +26,6 @@ const OUT = join(HERE, '..', '..', 'app', 'src', 'aztec', 'tierTree.json');
 const SOURCE_ID = 10n; // Plaid credit-check reputation source (family) — public.
 const DEPTH = 8;
 
-// Per-tier reputation scores (placeholders — tune to taste).
-//
 // The authorized tier leaves are the `zktls_credit_attestation` (AES-128-GCM / TLS 1.2) circuit's
 // vk_hashes — a drop-in for `plaid_credit_check` (same 3 public inputs, same `noir-recursive`
 // flavor) with stronger trust (the attestor only signs a ciphertext commitment, never sees
@@ -43,9 +41,9 @@ const DEPTH = 8;
 // them, add their entries to TIERS at the next free leaf indices and re-run.
 void PLAID_TARGET;
 const TIERS = [
-  { dir: 'tier_100', threshold: 100, bin: 'zktls_credit_attestation_100', score: 10n, fromCiphertext: true },
-  { dir: 'tier_1000', threshold: 1000, bin: 'zktls_credit_attestation_1000', score: 30n, fromCiphertext: true },
-  { dir: 'tier_10000', threshold: 10000, bin: 'zktls_credit_attestation_10000', score: 75n, fromCiphertext: true },
+  { dir: 'tier_100', threshold: 100, bin: 'zktls_credit_attestation_100', fromCiphertext: true },
+  { dir: 'tier_1000', threshold: 1000, bin: 'zktls_credit_attestation_1000', fromCiphertext: true },
+  { dir: 'tier_10000', threshold: 10000, bin: 'zktls_credit_attestation_10000', fromCiphertext: true },
 ];
 
 // Derive each tier's vk_hash from its compiled circuit so the tree matches the circuits. The
@@ -66,10 +64,10 @@ const tiers = TIERS.map((t) => ({
   vk: vkHash(t.bin, (t as { fromCiphertext?: boolean }).fromCiphertext),
 }));
 
-// Leaves: poseidon2([source_id, vk_hash, score]); empty slots are 0.
+// Leaves: poseidon2([source_id, vk_hash]); empty slots are 0.
 const leaves: Fr[] = new Array(1 << DEPTH).fill(new Fr(0n));
 for (let i = 0; i < tiers.length; i++) {
-  leaves[i] = await poseidon2Hash([new Fr(SOURCE_ID), tiers[i].vk, new Fr(tiers[i].score)]);
+  leaves[i] = await poseidon2Hash([new Fr(SOURCE_ID), tiers[i].vk]);
 }
 
 // Build the tree level by level, keeping every level for sibling paths.
@@ -95,7 +93,6 @@ const out = {
   tiers: tiers.map((t, i) => ({
     dir: t.dir,
     threshold: t.threshold,
-    score: t.score.toString(),
     vkHash: t.vk.toString(),
     leafIndex: i,
     siblingPath: siblingPath(i),
@@ -105,5 +102,5 @@ writeFileSync(OUT, `${JSON.stringify(out, null, 2)}\n`);
 console.log('wrote', OUT);
 console.log('root:', out.root);
 for (const t of out.tiers) {
-  console.log(`  ${t.dir}: vk ${t.vkHash.slice(0, 12)}… score ${t.score} leaf#${t.leafIndex}`);
+  console.log(`  ${t.dir}: vk ${t.vkHash.slice(0, 12)}… leaf#${t.leafIndex}`);
 }

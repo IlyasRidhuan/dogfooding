@@ -7,6 +7,9 @@ import {
   Chrome,
   GhostBtn,
   PlaidConnectButton,
+  ProveSpinner,
+  type ProvePhase,
+  type ProveTimes,
   ProvingModal,
   Solid,
   Stepper,
@@ -19,6 +22,7 @@ import {
   proveCiphertextInPage,
   type CiphertextProof,
   type CiphertextWitness,
+  type ProveStage,
 } from '@/data/proveCiphertext';
 import { saveBankAttestation, loadBankAttestation } from '@/data/proofStore';
 import { useApplicationState } from '@/state/ApplicationState';
@@ -28,10 +32,6 @@ import tierTree from '@/aztec/tierTree.json';
 
 // Profiling options for the on-chain submission tx — enumerate circuits without proving.
 const SUBMIT_PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
-
-// zktls_credit_attestation (in-ZK AEAD) tier circuit size, for the proving-modal gate display. The
-// reputation tier root authorizes only these vks.
-const ZKTLS_CREDIT_PROOF_GATES = 1_031_895;
 
 // Default tier intent on connect. The real limit/name come from the backend capture.
 const DEFAULT_TIER = 100;
@@ -72,9 +72,20 @@ export function O3GenerateProofs() {
 
   const { reputation, accounts } = useAztec();
 
-  // Drive the credit proof through the same proving UX as the loan/deposit flows.
+  // Drive the on-chain attestation submit through the loan/deposit proving UX.
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
-  const proofRunning = proving.phase === 'simulating' || proving.phase === 'proving';
+  // The in-page zktls credit proof has its own stage spinner (witgen/proving/verifying), driven by
+  // proveCiphertextInPage's real onStage events rather than a timer. null = not running.
+  const [proveProgress, setProveProgress] = useState<{
+    stage: ProveStage;
+    phase: ProvePhase;
+    error?: string;
+    times?: ProveTimes;
+  } | null>(null);
+  const proofRunning =
+    proving.phase === 'simulating' ||
+    proving.phase === 'proving' ||
+    proveProgress?.phase === 'proving';
   // Step 1 of the bank proof: the "what we'll prove" info modal (opened by Generate proof).
   const [infoOpen, setInfoOpen] = useState(false);
   // True while we're running the relay capture (before the info modal opens), so the button shows
@@ -160,26 +171,38 @@ export function O3GenerateProofs() {
     const witness = capturedWitnessRef.current;
     if (!bankWitness || !witness) return;
     const tier = Number(bankWitness.min_credit_limit);
-    const threshold = tier.toLocaleString();
+    // Stage-boundary timestamps -> per-step elapsed times. witgen spans encode..prove, proving spans
+    // prove..verify, verifying spans verify..done. Timestamps captured in the onStage callback (which
+    // fires exactly at each boundary), so the spinner can show each step's duration as it completes.
+    const ts = { encode: 0, prove: 0, verify: 0 };
+    setProveProgress({ stage: 'encode', phase: 'proving', times: {} });
     try {
-      await runProving('Bank credit proof', [
-        {
-          label: `Bank credit · limit ≥ $${threshold}`,
-          visibility: 'private',
-          profile: async () => ({
-            executionSteps: [
-              { functionName: 'zktls_credit_attestation', gateCount: ZKTLS_CREDIT_PROOF_GATES },
-            ],
-          }),
-          send: async () => {
-            const proof = await proveCiphertextInPage(witness, tier);
-            await persistBankProof(proof);
-            return proof;
-          },
-        },
-      ]);
-    } catch {
-      // surfaced in the modal
+      const proof = await proveCiphertextInPage(witness, tier, (stage) => {
+        const now = performance.now();
+        if (stage === 'encode') ts.encode = now;
+        else if (stage === 'prove') ts.prove = now;
+        else if (stage === 'verify') ts.verify = now;
+        setProveProgress((p) => {
+          const times = { ...(p?.times ?? {}) };
+          if (stage === 'prove') times.witgen = ts.prove - ts.encode;
+          else if (stage === 'verify') times.proving = ts.verify - ts.prove;
+          return { stage, phase: 'proving', times };
+        });
+      });
+      await persistBankProof(proof);
+      const verifying = ts.verify ? performance.now() - ts.verify : undefined;
+      setProveProgress((p) => ({
+        stage: 'verify',
+        phase: 'done',
+        times: { ...(p?.times ?? {}), verifying },
+      }));
+    } catch (e) {
+      setProveProgress((p) => ({
+        stage: p?.stage ?? 'execute',
+        phase: 'error',
+        error: (e as Error)?.message ?? String(e),
+        times: p?.times,
+      }));
     }
   };
 
@@ -201,7 +224,6 @@ export function O3GenerateProofs() {
     const call = reputation.methods.new_attestation(
       Fr.fromHexString(rec.publicInputs[0]), // secret_reputation_id == public_inputs[0] (owner_id)
       tierTree.sourceId, //                     reputation_source_id (u16)
-      BigInt(tier.score), //                    score (u128) — committed in the tier leaf
       rec.vkFields.map(Fr.fromHexString), //    vk (UltraHonkVerificationKey, 115 fields)
       rec.proofFields.map(Fr.fromHexString), // proof (UltraHonkZKProof, 500 fields)
       rec.publicInputs.map(Fr.fromHexString), // public_inputs ([Field; 3])
@@ -445,6 +467,20 @@ export function O3GenerateProofs() {
         }}
       />
       <ProvingModal {...proving} onClose={onProvingClose} />
+      {/* In-page zktls credit proof: a spinner tracking the real witgen/proving/verifying stages. */}
+      <ProveSpinner
+        open={proveProgress !== null}
+        title={
+          bankWitness
+            ? `Bank credit · limit ≥ $${Number(bankWitness.min_credit_limit).toLocaleString()}`
+            : 'Bank credit proof'
+        }
+        stage={proveProgress?.stage ?? 'encode'}
+        phase={proveProgress?.phase ?? 'proving'}
+        error={proveProgress?.error}
+        times={proveProgress?.times}
+        onClose={() => setProveProgress(null)}
+      />
     </Chrome>
   );
 }

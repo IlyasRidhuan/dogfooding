@@ -233,6 +233,12 @@ total_value_of_defaults: {
     /** total_assets() */
     total_assets: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** total_value_of_defaults() */
+    total_value_of_defaults: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** total_value_of_loans() */
+    total_value_of_loans: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** withdraw_private_to_private(from: struct, to: struct, assets: integer, shares: integer, nonce: field) */
     withdraw_private_to_private: ((from: AztecAddressLike, to: AztecAddressLike, assets: (bigint | number), shares: (bigint | number), nonce: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 

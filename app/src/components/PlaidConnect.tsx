@@ -12,6 +12,10 @@ const POLL_MS = 2000;
 const POST_CLOSE_GRACE_MS = 30_000;
 // Hard stop so a never-finished session doesn't poll forever.
 const OVERALL_TIMEOUT_MS = 300_000;
+// Polling spans minutes, so a single failed poll (backend restart, Plaid 502, network blip) must NOT
+// abort an otherwise-fine session. Tolerate transient errors and only surface a failure after this
+// many CONSECUTIVE failed polls (~12s); any successful poll resets the counter.
+const MAX_CONSECUTIVE_ERRORS = 6;
 
 const errMsg = (e: unknown): string =>
   (e as { error_message?: string; error_code?: string } | null)?.error_message ??
@@ -37,9 +41,21 @@ export function PlaidConnectButton({ onConnected }: { onConnected: (sessionId: s
     done: false,
     startedAt: 0,
     closedAt: 0,
+    errs: 0,
+    lastErr: '' as string,
   });
 
-  useEffect(() => () => { if (st.current.poll) clearTimeout(st.current.poll); }, []);
+  // On unmount: stop the loop, ignore any in-flight poll resolution (so it can't setState/onConnected
+  // after unmount), and close the popup.
+  useEffect(
+    () => () => {
+      const s = st.current;
+      s.done = true;
+      if (s.poll) clearTimeout(s.poll);
+      try { s.popup?.close(); } catch { /* ignore */ }
+    },
+    [],
+  );
 
   const onClick = async () => {
     if (connecting) return;
@@ -47,6 +63,8 @@ export function PlaidConnectButton({ onConnected }: { onConnected: (sessionId: s
     s.done = false;
     s.closedAt = 0;
     s.startedAt = Date.now();
+    s.errs = 0;
+    s.lastErr = '';
     setErr(null);
     setConnecting(true);
 
@@ -91,10 +109,19 @@ export function PlaidConnectButton({ onConnected }: { onConnected: (sessionId: s
       try {
         const r = await pollHostedStatus(linkToken);
         if (s.done) return;
+        s.errs = 0; // a good poll clears the transient-error streak
         if (settle(r)) return;
       } catch (e) {
-        finish(() => setErr((e as Error).message));
-        return;
+        if (s.done) return;
+        // Transient failure: tolerate a few in a row before giving up, so a backend restart / Plaid
+        // hiccup mid-login doesn't abort a session that's otherwise completing.
+        s.errs += 1;
+        s.lastErr = (e as Error).message;
+        if (s.errs >= MAX_CONSECUTIVE_ERRORS) {
+          finish(() => setErr(s.lastErr || 'connect failed'));
+          return;
+        }
+        // else fall through and reschedule another poll.
       }
       const now = Date.now();
       if (now - s.startedAt > OVERALL_TIMEOUT_MS) {

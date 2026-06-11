@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -13,6 +13,7 @@ import {
   StatusBadge,
 } from '@/components';
 import { LENDER_POSITION, POOL, WALLET } from '@/data/fixtures';
+import { fmtAddr } from '@/data/loans';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 import { Fr } from '@aztec/aztec.js/fields';
@@ -23,12 +24,12 @@ interface Preset {
   amount: number;
 }
 
+// Fixed deposit presets. 'Max' is appended in-component from the lender's live balance.
 const PRESETS: Preset[] = [
   { label: '$10,000',  amount: 10_000 },
   { label: '$25,000',  amount: 25_000 },
   { label: '$50,000',  amount: 50_000 },
   { label: '$100,000', amount: 100_000 },
-  { label: 'Max',      amount: WALLET.lenderBalance },
 ];
 
 const fmtUsd = (n: number) => `$${n.toLocaleString('en-US')}`;
@@ -38,18 +39,64 @@ const fmtSharesInt = (n: number) => Math.round(n).toLocaleString('en-US');
 
 export function DepositScreen() {
   const nav = useNavigate();
-  const {accounts, wallet, token, vault} = useAztec();
+  const {accounts, wallet, token, shares, vault} = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
   const [selectedIdx, setSelectedIdx] = useState<number | null>(2); // $50,000 default
 
-  const amount = selectedIdx === null ? 0 : PRESETS[selectedIdx]!.amount;
-  const sharesPurchased = amount / POOL.sharePrice;
-  const totalShares = LENDER_POSITION.sharesOwned + sharesPurchased;
-  const positionValue = totalShares * POOL.sharePrice;
-  /* Pool ownership: scale current ownership by the share change. */
-  const newOwnershipPct =
-    LENDER_POSITION.poolOwnershipPct * (totalShares / LENDER_POSITION.sharesOwned);
-  const projectedYield = (amount * POOL.netApy) / 100;
+  // Live vault/position reads (fall back to fixtures until loaded). Shares + amounts are whole units.
+  const [lenderBal, setLenderBal] = useState<number | null>(null);
+  const [sharePrice, setSharePrice] = useState<number | null>(null);
+  const [sharesOwned, setSharesOwned] = useState<number | null>(null);
+  const [poolAssets, setPoolAssets] = useState<number | null>(null);
+  const [poolLoans, setPoolLoans] = useState<number | null>(null);
+  const [shareSupply, setShareSupply] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const owner = accounts.lender.address;
+    const num = (s: unknown) => Number((s as { result?: unknown }).result ?? s);
+    (async () => {
+      try {
+        const [bal, price, owned, assets, loans, supply] = await Promise.all([
+          token.methods.balance_of_public(owner).simulate({ from: owner }),
+          // share price = assets per share; convert_to_assets truncates, so scale by 1e6 for precision.
+          vault.methods.convert_to_assets(1_000_000n).simulate({ from: owner }),
+          shares.methods.balance_of_public(owner).simulate({ from: owner }),
+          vault.methods.total_assets().simulate({ from: owner }),
+          vault.methods.total_value_of_loans().simulate({ from: owner }),
+          shares.methods.total_supply().simulate({ from: owner }),
+        ]);
+        if (cancelled) return;
+        setLenderBal(num(bal));
+        setSharePrice(num(price) / 1_000_000);
+        setSharesOwned(num(owned));
+        setPoolAssets(num(assets));
+        setPoolLoans(num(loans));
+        setShareSupply(num(supply));
+      } catch {
+        /* leave fixtures in place */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, shares, vault, accounts]);
+
+  const available = lenderBal ?? WALLET.lenderBalance;
+  const livePrice = sharePrice ?? POOL.sharePrice;
+  const liveShares = sharesOwned ?? LENDER_POSITION.sharesOwned;
+  const poolSize = poolAssets ?? POOL.size;
+  const utilisation = poolAssets && poolAssets > 0 ? ((poolLoans ?? 0) / poolAssets) * 100 : POOL.utilisation;
+
+  // 'Max' tracks the live balance; the fixed presets are constant.
+  const presets = useMemo(() => [...PRESETS, { label: 'Max', amount: available }], [available]);
+  const amount = selectedIdx === null ? 0 : presets[selectedIdx]!.amount;
+  const sharesPurchased = livePrice > 0 ? amount / livePrice : 0;
+  const totalShares = liveShares + sharesPurchased;
+  const positionValue = totalShares * livePrice;
+  // Pool ownership after this deposit = your shares / (total supply + minted shares).
+  const newSupply = (shareSupply ?? liveShares) + sharesPurchased;
+  const newOwnershipPct = newSupply > 0 ? (totalShares / newSupply) * 100 : 0;
+  const projectedYield = (amount * POOL.netApy) / 100; // APY has no on-chain source yet (kept demo)
 
   const togglePreset = (i: number) => setSelectedIdx((prev) => (prev === i ? null : i));
 
@@ -171,10 +218,10 @@ export function DepositScreen() {
             </span>
             <br />
             <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text, letterSpacing: '0.02em' }}>
-              {WALLET.lender}
+              {fmtAddr(accounts.lender.address.toString())}
             </span>
             <br />
-            <span style={{ color: T.text }}>${WALLET.lenderBalance.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>${available.toLocaleString()} USDC available</span>
           </div>
         </div>
 
@@ -213,12 +260,12 @@ export function DepositScreen() {
                   color: T.text,
                 }}
               >
-                {POOL.sizeLabel}
+                {fmtUsd(poolSize)}
               </div>
             </div>
-            <Stat label="share price" value={`$${POOL.sharePrice.toFixed(4)}`} sub="NAV, live" />
+            <Stat label="share price" value={`$${livePrice.toFixed(4)}`} sub="NAV, live" />
             <Stat label="net APY" value={`${POOL.netApy}%`} sub="trailing 30d" />
-            <Stat label="utilisation" value="71%" sub="$17.5M lent" />
+            <Stat label="utilisation" value={`${Math.round(utilisation)}%`} sub={`${fmtUsd(poolLoans ?? 0)} lent`} />
           </div>
         </div>
 
@@ -267,12 +314,12 @@ export function DepositScreen() {
                   marginTop: 6,
                 }}
               >
-                USDC · at ${POOL.sharePrice.toFixed(4)} / share
+                USDC · at ${livePrice.toFixed(4)} / share
               </div>
             </div>
 
             <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
-              {PRESETS.map((p, i) => {
+              {presets.map((p, i) => {
                 const active = i === selectedIdx;
                 return (
                   <button
@@ -311,7 +358,7 @@ export function DepositScreen() {
             >
               <span style={{ color: T.stone }}>Share price (NAV)</span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>
-                ${POOL.sharePrice.toFixed(4)}
+                ${livePrice.toFixed(4)}
               </span>
               <span style={{ color: T.stone }}>Shares purchased</span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>

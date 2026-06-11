@@ -10,7 +10,7 @@ import type { LendingContract } from '@/aztec/artifacts/Lending';
 import type { AztecAddress } from '@aztec/aztec.js/addresses';
 import type { LoanStatus } from '@/tokens';
 import type { Loan } from './types';
-import { computeSchedule } from './loanSchedule';
+import { computeSchedule, principalPaidAfter, paymentSplit } from './loanSchedule';
 import { getLoanLabel } from './loanLabels';
 
 // 30-day "month", matching the app's cadence math (L3 SECS_PER_CADENCE.Monthly).
@@ -86,12 +86,26 @@ export function toLoan(r: RawLoan): Loan {
   });
   const principal = Number(r.principal);
   const paymentsTotal = Number(sched.numberOfPayments);
-  // paid/remaining are principal-based (so paid + remaining = principal, matching the UI).
-  const paidAmount = Number(sched.principalPerRepayment) * r.paymentsMade;
+  // paid/remaining are principal-based (so paid + remaining = principal, matching the UI). With
+  // amortisation the principal portion grows each period, so sum the actual per-period portions.
+  const paidAmount = Number(principalPaidAfter(r.principal, sched, BigInt(r.paymentsMade)));
   const remaining = Math.max(0, principal - paidAmount);
+  const totalOwed = Number(sched.totalOwed);
+  const totalInterest = Math.max(0, totalOwed - principal);
   const settled = paymentsTotal > 0 && r.paymentsMade >= paymentsTotal;
   const nextDue = settled ? 0n : r.startTs + BigInt(r.paymentsMade + 1) * r.freqSecs;
   const status: LoanStatus = settled ? 'paid' : r.loanStatus === 0 ? 'on-track' : 'late';
+
+  // The upcoming payment's principal/interest split (from the amortised schedule), plus the due date
+  // of the payment after it — drives the pay/receipt screens.
+  const nextK = r.paymentsMade + 1;
+  const nextSplit = settled
+    ? { due: 0n, principalPortion: 0n }
+    : paymentSplit(r.principal, sched, BigInt(nextK));
+  const nextPaymentPrincipal = Number(nextSplit.principalPortion);
+  const nextPaymentInterest = Number(nextSplit.due - nextSplit.principalPortion);
+  const afterNextDueDate =
+    settled || nextK >= paymentsTotal ? '' : fmtDate(r.startTs + BigInt(nextK + 1) * r.freqSecs);
 
   return {
     id: `L-${r.loanIdHex.slice(-6).toUpperCase()}`,
@@ -101,18 +115,37 @@ export function toLoan(r: RawLoan): Loan {
     paidAmount,
     rate: Number(r.aprInBps) / 100,
     termMonths: Math.max(1, Math.round(Number(r.durationSecs) / MONTH_SECS)),
-    monthlyPayment: Number(sched.repaymentAmount),
+    monthlyPayment: Number(sched.payment),
     paymentsMade: r.paymentsMade,
     paymentsTotal,
     nextDueDate: fmtDate(nextDue),
     finalPaymentDate: fmtDate(r.startTs + sched.numberOfPayments * r.freqSecs),
     status,
+    totalOwed,
+    totalInterest,
+    nextPaymentPrincipal,
+    nextPaymentInterest,
+    afterNextDueDate,
   };
 }
 
 // The borrower's active loans, mapped for the dashboard.
 export async function fetchActiveLoans(lending: LendingContract, owner: AztecAddress): Promise<Loan[]> {
   return (await fetchLoanNotes(lending, owner)).map(toLoan);
+}
+
+// A single active loan by its UI id (e.g. "L-AB12CD"), or null if the borrower has no such loan.
+export async function fetchLoanById(
+  lending: LendingContract,
+  owner: AztecAddress,
+  id: string,
+): Promise<Loan | null> {
+  return (await fetchActiveLoans(lending, owner)).find((l) => l.id === id) ?? null;
+}
+
+// Truncate a full address for display: 0x71f4…a2c1.
+export function fmtAddr(addr: string): string {
+  return addr.length > 12 ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : addr;
 }
 
 // Set of canonical loan_id hexes — used to detect the newly-created loan after a draw-down.

@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { T, F } from '@/tokens';
+import { T, F, type LoanStatus } from '@/tokens';
 import {
   Chrome,
   Diamond,
@@ -10,12 +11,43 @@ import {
   Stat,
   StatusBadge,
 } from '@/components';
-import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
+import type { Loan } from '@/data/types';
+import { fetchLoanById, fmtAddr } from '@/data/loans';
+import { FEATURED_LOAN, NEXT_PAYMENT } from '@/data/fixtures';
+import { useAztec } from '@/aztec/AztecProvider';
 
 export function ReceiptScreen() {
   const nav = useNavigate();
   const { loanId } = useParams<{ loanId: string }>();
   const id = loanId ?? FEATURED_LOAN.id;
+  const { accounts, lending } = useAztec();
+
+  const [loan, setLoan] = useState<Loan | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchLoanById(lending, accounts.borrower.address, id)
+      .then((l) => !cancelled && setLoan(l))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts, id]);
+
+  const L = loan ?? FEATURED_LOAN;
+  // The payment just made (the upcoming scheduled payment of the current loan) and the projected
+  // state after applying it.
+  const paidPrincipal = L.nextPaymentPrincipal ?? NEXT_PAYMENT.principal;
+  const paidInterest = L.nextPaymentInterest ?? NEXT_PAYMENT.interest;
+  const paidAmount = paidPrincipal + paidInterest;
+  const [paidWhole, paidCents] = paidAmount.toFixed(2).split('.');
+  const afterRemaining = Math.max(0, L.remaining - paidPrincipal);
+  const afterPaid = L.paidAmount + paidPrincipal;
+  const afterPaymentsMade = L.paymentsMade + 1;
+  const borrowerAddr = fmtAddr(accounts.borrower.address.toString());
+  // The payment AFTER the one just made (fixed installment; date from the schedule).
+  const nextDue = (L.afterNextDueDate ?? NEXT_PAYMENT.afterNextDue).split(',')[0];
+  const settledAfter = !nextDue;
+
   return (
     <Chrome tab="UNRUGD — payment received" url={`unrugd.xyz/loans/${id}/pay/done`} navActive="loans">
       <div
@@ -58,8 +90,8 @@ export function ReceiptScreen() {
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <SectionOpener label={`Loan №${FEATURED_LOAN.id} · After this payment`}>
-            <StatusBadge status="on-track" />
+          <SectionOpener label={`Loan №${L.id} · After this payment`}>
+            <StatusBadge status={L.status as LoanStatus} />
           </SectionOpener>
           <div
             style={{
@@ -92,7 +124,7 @@ export function ReceiptScreen() {
                   color: T.text,
                 }}
               >
-                $9,519.80
+                ${afterRemaining.toLocaleString()}
               </div>
             </div>
             <div>
@@ -108,12 +140,12 @@ export function ReceiptScreen() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds paid={4} />
+                <ProgressDiamonds total={L.paymentsTotal} paid={afterPaymentsMade} />
               </div>
             </div>
-            <Stat label="paid" value="$2,980" sub="4 of 18" />
-            <Stat label="monthly" value="$745.20" />
-            <Stat label="rate" value="7.2%" sub="fixed" />
+            <Stat label="paid" value={`$${afterPaid.toLocaleString()}`} sub={`${afterPaymentsMade} of ${L.paymentsTotal}`} />
+            <Stat label="monthly" value={`$${L.monthlyPayment.toLocaleString()}`} />
+            <Stat label="rate" value={`${L.rate}%`} sub="fixed" />
           </div>
         </div>
 
@@ -139,7 +171,7 @@ export function ReceiptScreen() {
                 color: T.text,
               }}
             >
-              $745<span style={{ fontSize: 32, letterSpacing: '-0.03em' }}>.20</span>
+              ${paidWhole}<span style={{ fontSize: 32, letterSpacing: '-0.03em' }}>.{paidCents}</span>
             </div>
             <div
               style={{
@@ -150,14 +182,14 @@ export function ReceiptScreen() {
                 marginTop: 4,
               }}
             >
-              USDC · posted Jun 16, 14:32
+              USDC · posted {L.nextDueDate || '—'}
             </div>
             <div style={{ height: 1, background: T.ruleSoft, margin: '12px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <KV label="Principal" value={`$${NEXT_PAYMENT.principal.toFixed(2)}`} />
-              <KV label="Interest" value={`$${NEXT_PAYMENT.interest.toFixed(2)}`} />
+              <KV label="Principal" value={`$${paidPrincipal.toFixed(2)}`} />
+              <KV label="Interest" value={`$${paidInterest.toFixed(2)}`} />
               <KV label="Fee" value="$0.00" />
-              <KV label="From" value={WALLET.borrower} />
+              <KV label="From" value={borrowerAddr} />
             </div>
             <div style={{ marginTop: 14 }}>
               <GhostBtn style={{ width: '100%', justifyContent: 'center', display: 'flex' }}>
@@ -202,7 +234,7 @@ export function ReceiptScreen() {
                 marginTop: 10,
               }}
             >
-              Jul 16
+              {settledAfter ? 'Settled' : nextDue}
             </div>
             <div
               style={{
@@ -213,7 +245,7 @@ export function ReceiptScreen() {
                 marginTop: 4,
               }}
             >
-              $745.20
+              {settledAfter ? 'Loan fully repaid' : `$${L.monthlyPayment.toLocaleString()}`}
             </div>
             <div style={{ height: 1, background: T.btnFg, opacity: 0.25, margin: '12px 0' }} />
             <div style={{ fontSize: 12, lineHeight: 1.45, fontFamily: F.text, opacity: 0.85 }}>

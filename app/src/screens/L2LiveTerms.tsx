@@ -8,7 +8,7 @@ import {
   useApplicationState,
   type Cadence,
 } from '@/state/ApplicationState';
-import { calcQuote } from '@/data/quote';
+import { calcQuote, isTermCadenceValid, periodsFor, MAX_PAYMENTS } from '@/data/quote';
 
 const AMOUNT_MIN = 50;
 const AMOUNT_MAX = 24_800;
@@ -43,13 +43,17 @@ export function L2LiveTerms() {
   };
 
   const quote = useMemo(() => calcQuote(amount, termMonths, cadence), [amount, termMonths, cadence]);
+  // The current term+cadence is only drawable if it stays within the contract's MAX_PAYMENTS cap.
+  const currentValid = isTermCadenceValid(termMonths, cadence);
 
-  /* Per-cadence preview math — drives the three cadence cards. */
+  /* Per-cadence preview math — drives the three cadence cards. A cadence whose payment count would
+   * exceed the contract cap at the current term is shown as unavailable rather than quoted. */
   const cadencePreviews = useMemo(
     () =>
       CADENCE_OPTIONS.map((c) => {
-        const q = calcQuote(amount, termMonths, c);
-        return { label: c, payments: q.totalPeriods, perPayment: q.perPayment };
+        const valid = isTermCadenceValid(termMonths, c);
+        const q = valid ? calcQuote(amount, termMonths, c) : null;
+        return { label: c, valid, payments: periodsFor(termMonths, c), perPayment: q?.perPayment ?? 0 };
       }),
     [amount, termMonths]
   );
@@ -164,16 +168,21 @@ export function L2LiveTerms() {
               <div style={bigValueStyle}>{termMonths} mo</div>
             </div>
             <div style={{ flex: 1, marginLeft: 44, display: 'flex', gap: 8, marginTop: 26 }}>
-              {TERM_OPTIONS.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => updateLoanDraft({ termMonths: m })}
-                  style={chipBtnStyle(m === termMonths)}
-                >
-                  {m} mo
-                </button>
-              ))}
+              {TERM_OPTIONS.map((m) => {
+                const valid = isTermCadenceValid(m, cadence);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    disabled={!valid}
+                    onClick={() => valid && updateLoanDraft({ termMonths: m })}
+                    title={valid ? undefined : `Over ${MAX_PAYMENTS} payments at ${cadence.toLowerCase()} cadence`}
+                    style={chipBtnStyle(m === termMonths, !valid)}
+                  >
+                    {m} mo
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -213,7 +222,9 @@ export function L2LiveTerms() {
                   <button
                     key={p.label}
                     type="button"
-                    onClick={() => updateLoanDraft({ cadence: p.label as Cadence })}
+                    disabled={!p.valid}
+                    onClick={() => p.valid && updateLoanDraft({ cadence: p.label as Cadence })}
+                    title={p.valid ? undefined : `${p.payments} payments exceeds the ${MAX_PAYMENTS}-payment limit at this term`}
                     style={{
                       flex: 1,
                       padding: '12px 14px',
@@ -222,7 +233,8 @@ export function L2LiveTerms() {
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 4,
-                      cursor: 'pointer',
+                      cursor: p.valid ? 'pointer' : 'not-allowed',
+                      opacity: p.valid ? 1 : 0.4,
                       textAlign: 'left',
                       font: 'inherit',
                     }}
@@ -231,7 +243,7 @@ export function L2LiveTerms() {
                       {p.label}
                     </span>
                     <span style={{ fontFamily: F.mono, fontSize: 10, color: T.stone, letterSpacing: '0.04em' }}>
-                      {p.payments} payments · ${fmtCurrency(p.perPayment)}
+                      {p.valid ? `${p.payments} payments · $${fmtCurrency(p.perPayment)}` : 'too many payments'}
                     </span>
                   </button>
                 );
@@ -293,7 +305,14 @@ export function L2LiveTerms() {
           </div>
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-            <PrimaryBtn onClick={() => nav('/borrow/confirm')}>Sign &amp; receive funds</PrimaryBtn>
+            <PrimaryBtn onClick={() => currentValid && nav('/borrow/confirm')} disabled={!currentValid}>
+              Sign &amp; receive funds
+            </PrimaryBtn>
+            {!currentValid && (
+              <span style={{ fontFamily: F.mono, fontSize: 10, color: T.stone, letterSpacing: '0.04em' }}>
+                {periodsFor(termMonths, cadence)} payments exceeds the {MAX_PAYMENTS}-payment limit — shorten the term or slow the cadence
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -323,7 +342,7 @@ const bigValueStyle = {
   color: T.text,
 };
 
-function chipBtnStyle(active: boolean) {
+function chipBtnStyle(active: boolean, disabled = false) {
   return {
     padding: '7px 13px',
     fontFamily: F.sans,
@@ -332,7 +351,8 @@ function chipBtnStyle(active: boolean) {
     border: `1px solid ${active ? T.text : T.rule}`,
     background: active ? T.statusBg : 'transparent',
     color: active ? T.statusFg : T.stone,
-    cursor: 'pointer',
+    cursor: disabled ? 'not-allowed' : 'pointer',
+    opacity: disabled ? 0.4 : 1,
   } as const;
 }
 

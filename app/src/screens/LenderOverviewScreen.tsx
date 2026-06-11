@@ -11,30 +11,38 @@ import {
   StatusBadge,
 } from '@/components';
 import { LENDER_POSITION, WALLET } from '@/data/fixtures';
+import { fmtAddr } from '@/data/loans';
 import { useAztec } from '@/aztec/AztecProvider';
 import { YieldChart } from './YieldChart';
 
 
 export function LenderOverviewScreen() {
   const nav = useNavigate();
-  const { shares, vault, accounts } = useAztec();
+  const { shares, vault, token, accounts } = useAztec();
   const [shareBalance, setShareBalance] = useState<bigint | null>(null);
   const [sharePrice, setSharePrice] = useState<number | null>(null);
+  const [lenderBal, setLenderBal] = useState<number | null>(null);
+  const [shareSupply, setShareSupply] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const owner = accounts.lender.address;
     (async () => {
       try {
-        const [balSim, priceSim] = await Promise.all([
+        const [balSim, priceSim, walletSim, supplySim] = await Promise.all([
           shares.methods.balance_of_public(owner).simulate({ from: owner }),
           // price/share = assets per share. convert_to_assets truncates, so scale
           // by 1e6 and divide back out to recover ~6 digits of precision.
           vault.methods.convert_to_assets(1_000_000n).simulate({ from: owner }),
+          // The lender's spendable USDC (public balance).
+          token.methods.balance_of_public(owner).simulate({ from: owner }),
+          shares.methods.total_supply().simulate({ from: owner }),
         ]);
         if (cancelled) return;
         setShareBalance(balSim.result as bigint);
         setSharePrice(Number(priceSim.result as bigint) / 1_000_000);
+        setLenderBal(Number(walletSim.result as bigint));
+        setShareSupply(Number(supplySim.result as bigint));
       } catch {
         /* leave fixtures in place */
       }
@@ -42,7 +50,9 @@ export function LenderOverviewScreen() {
     return () => {
       cancelled = true;
     };
-  }, [shares, vault, accounts]);
+  }, [shares, vault, token, accounts]);
+
+  const available = lenderBal ?? WALLET.lenderBalance;
 
   // Live public share balance once loaded; fall back to the fixture meanwhile.
   // Shares are whole units here (deposits aren't scaled by the token decimals).
@@ -53,6 +63,16 @@ export function LenderOverviewScreen() {
 
   const currentSharePrice =
     sharePrice === null ? LENDER_POSITION.currentSharePrice : sharePrice;
+
+  // Position value = your shares × share price; ownership = your shares / total supply.
+  const positionValue =
+    shareBalance === null
+      ? LENDER_POSITION.positionValue
+      : Number(shareBalance) * currentSharePrice;
+  const poolOwnershipPct =
+    shareBalance === null || !shareSupply
+      ? LENDER_POSITION.poolOwnershipPct
+      : (Number(shareBalance) / shareSupply) * 100;
 
   return (
     <Chrome tab="UNRUGD — your position" url="unrugd.xyz/pool" navActive="pool" persona="lender">
@@ -114,10 +134,10 @@ export function LenderOverviewScreen() {
             </span>
             <br />
             <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text, letterSpacing: '0.02em' }}>
-              {WALLET.lender}
+              {fmtAddr(accounts.lender.address.toString())}
             </span>
             <br />
-            <span style={{ color: T.text }}>${WALLET.lenderBalance.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>${available.toLocaleString()} USDC available</span>
           </div>
         </div>
 
@@ -156,7 +176,7 @@ export function LenderOverviewScreen() {
                   color: T.text,
                 }}
               >
-                ${LENDER_POSITION.positionValue.toLocaleString()}
+                ${Math.round(positionValue).toLocaleString()}
               </div>
             </div>
             <div>
@@ -200,7 +220,7 @@ export function LenderOverviewScreen() {
             <Stat
               label="shares owned"
               value={sharesOwned}
-              sub={`${LENDER_POSITION.poolOwnershipPct}% of pool`}
+              sub={`${poolOwnershipPct.toFixed(poolOwnershipPct < 1 ? 2 : 0)}% of pool`}
             />
           </div>
         </div>
