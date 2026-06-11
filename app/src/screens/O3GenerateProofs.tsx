@@ -223,16 +223,19 @@ export function O3GenerateProofs() {
   };
 
   // "Continue when ready": this is where the composite credit score is REGISTERED with the credit
-  // agency — register(id) seeds the subject's strike accumulator to the point at infinity, and
-  // record_score stores the private CreditScoreNote — and, if a bank proof was generated, the
-  // reputation attestation is submitted (in-circuit recursive UltraHonk verify + tier membership).
-  // The next screen (O4) opens the credit line, which reads this now-settled state. On success the
-  // ProvingModal close advances to the result.
+  // agency — register(id) seeds the subject's strike accumulator to the point at infinity — and the
+  // score is recorded. With a bank proof, the reputation attestation (in-circuit recursive UltraHonk
+  // verify + tier membership) is submitted FIRST, then record_attested_score, which has the agency
+  // verify (cross-contract agency -> reputation call) that the attestation note exists before
+  // inserting the score; runProving runs ops sequentially so the attestation has settled by the time
+  // record_attested_score reads it. Without a bank proof, the plain record_score path runs instead.
+  // Either way exactly one score-recording op records the same composite score, so O4's
+  // open_credit_line sum check is unaffected. The next screen (O4) opens the credit line, which
+  // reads this now-settled state. On success the ProvingModal close advances to the result.
   const handleContinue = async () => {
     const borrower = accounts.borrower;
     const id = borrower.address;
     const registerCall = creditAgency.methods.register(id);
-    const recordCall = creditAgency.methods.record_score(id, CREDIT_SCORE_SOURCE_ID, BigInt(score));
     const ops = [
       {
         label: 'Register with credit agency',
@@ -240,37 +243,49 @@ export function O3GenerateProofs() {
         profile: () => registerCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
         send: () => registerCall.send({ from: borrower.address }),
       },
-      {
+    ];
+
+    // If a bank proof was generated, submit it to reputation.new_attestation, then record the score
+    // via record_attested_score (the agency checks the now-settled attestation note exists). (No
+    // extra block mining needed: the deploy flow already advanced past the tier-root delay.)
+    const rec = bankProof ? await loadBankAttestation() : null;
+    const tier = rec ? tierTree.tiers.find((t) => t.threshold === rec.tier) : undefined;
+    if (bankProof && rec && tier) {
+      const attCall = reputation.methods.new_attestation(
+        Fr.fromHexString(rec.publicInputs[0]), // secret_reputation_id == public_inputs[0]
+        tierTree.sourceId, //                     reputation_source_id (u16)
+        rec.vkFields.map(Fr.fromHexString), //    vk (115 fields)
+        rec.proofFields.map(Fr.fromHexString), // proof (500 fields)
+        rec.publicInputs.map(Fr.fromHexString), // public_inputs ([Field; 3])
+        Fr.fromHexString(tier.vkHash), //         key_hash
+        new Fr(BigInt(tier.leafIndex)), //        leaf_index
+        tier.siblingPath.map(Fr.fromHexString), // sibling_path ([Field; 8])
+      );
+      ops.push({
+        label: 'Reputation · verify attestation',
+        visibility: 'private' as const,
+        profile: () => attCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
+        send: () => attCall.send({ from: borrower.address }),
+      });
+      const recordAttestedCall = creditAgency.methods.record_attested_score(
+        id,
+        tierTree.sourceId,
+        BigInt(score),
+      );
+      ops.push({
+        label: 'Record credit score (attested)',
+        visibility: 'private' as const, // agency -> reputation cross-contract attestation check + note insert
+        profile: () => recordAttestedCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
+        send: () => recordAttestedCall.send({ from: borrower.address }),
+      });
+    } else {
+      const recordCall = creditAgency.methods.record_score(id, CREDIT_SCORE_SOURCE_ID, BigInt(score));
+      ops.push({
         label: 'Record credit score',
         visibility: 'private' as const, // inserts the private CreditScoreNote
         profile: () => recordCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
         send: () => recordCall.send({ from: borrower.address }),
-      },
-    ];
-
-    // If a bank proof was generated, also submit it to reputation.new_attestation. (No extra block
-    // mining needed: the deploy flow already advanced past the tier-root delay.)
-    if (bankProof) {
-      const rec = await loadBankAttestation();
-      const tier = rec ? tierTree.tiers.find((t) => t.threshold === rec.tier) : undefined;
-      if (rec && tier) {
-        const attCall = reputation.methods.new_attestation(
-          Fr.fromHexString(rec.publicInputs[0]), // secret_reputation_id == public_inputs[0]
-          tierTree.sourceId, //                     reputation_source_id (u16)
-          rec.vkFields.map(Fr.fromHexString), //    vk (115 fields)
-          rec.proofFields.map(Fr.fromHexString), // proof (500 fields)
-          rec.publicInputs.map(Fr.fromHexString), // public_inputs ([Field; 3])
-          Fr.fromHexString(tier.vkHash), //         key_hash
-          new Fr(BigInt(tier.leafIndex)), //        leaf_index
-          tier.siblingPath.map(Fr.fromHexString), // sibling_path ([Field; 8])
-        );
-        ops.push({
-          label: 'Reputation · verify attestation',
-          visibility: 'private' as const,
-          profile: () => attCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
-          send: () => attCall.send({ from: borrower.address }),
-        });
-      }
+      });
     }
 
     submittingRef.current = true;

@@ -1,45 +1,50 @@
-import { useEffect, useState } from 'react';
+import { useMemo } from 'react';
 import { T, F } from '@/tokens';
 import { SectionOpener, Solid } from '@/components';
+import { contributingSources, MAX_WEIGHTS } from '@/data/sources';
+import { MIN_SCORE, MAX_SCORE, creditLimitForScore, scoreFromWeights } from '@/data/creditScore';
 import { REPUTATION } from '@/data/fixtures';
-import { fetchCreditLimit } from '@/data/loans';
-import { useAztec } from '@/aztec/AztecProvider';
+import { displayScore } from '@/data/reputation';
+import { UNRUGD_RATE } from '@/data/quote';
+import { useApplicationState } from '@/state/ApplicationState';
+import { useReputationSummary } from '@/aztec/useReputationSummary';
 
 const VIZ_W = 460;
 const VIZ_H = 560;
 
-const SCORE_MIN = 300;
-const SCORE_MAX = 850;
+// How far ahead the "next milestone" looks on the score curve. There are no tiers — the contract
+// maps score to limit linearly (credit_limit_for_score) — so this panel just shows the real curve
+// 50 points up.
+const SCORE_STEP = 50;
 
-/* R3 · Next tier — what you unlock at the next reputation score. */
+/* R3 · Next 50 points — what the real linear score-to-limit curve unlocks 50 points up. */
 export function R3NextTier() {
-  const r = REPUTATION;
-  const { accounts, lending } = useAztec();
+  const { pickedOptional } = useApplicationState();
+  const summary = useReputationSummary();
 
-  // "Today's limit" is the borrower's on-chain credit limit (CreditLineNote.limit), not a fixture.
-  // Falls back to the fixture value until it loads (or if no credit line is open yet).
-  const [onChainLimit, setOnChainLimit] = useState<number | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    fetchCreditLimit(lending, accounts.borrower.address)
-      .then((lim) => {
-        if (!cancelled && lim > 0) setOnChainLimit(lim);
-      })
-      .catch(() => {
-        /* keep the fixture fallback */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [lending, accounts]);
-  const currentLimit = onChainLimit ?? r.currentLimit;
+  // Same score source as R1: recorded score note(s), else inverted from the on-chain limit; fixture
+  // while loading, weight-derived estimate when nothing is on-chain yet.
+  const contributing = useMemo(() => contributingSources(pickedOptional), [pickedOptional]);
+  const weightScore = scoreFromWeights(
+    contributing.reduce((sum, s) => sum + s.weight, 0),
+    MAX_WEIGHTS,
+  );
+  const score = displayScore(summary, summary ? weightScore : REPUTATION.score);
 
-  const pointsToGo = Math.max(0, r.nextTierThreshold - r.score);
-  const limitDelta = r.nextTierLimit - currentLimit;
-  const rateDelta = r.currentBestRate - r.nextTierRate;
+  // "Today's limit" is the borrower's on-chain credit limit (CreditLineNote.limit); if no line is
+  // open yet, the limit the contract's curve would grant the displayed score.
+  const currentLimit =
+    summary && summary.limit > 0 ? summary.limit : creditLimitForScore(score);
 
-  const pctNow = clamp01((r.score - SCORE_MIN) / (SCORE_MAX - SCORE_MIN));
-  const pctNext = clamp01((r.nextTierThreshold - SCORE_MIN) / (SCORE_MAX - SCORE_MIN));
+  // The milestone: +50 points (clamped to the score ceiling) through the SAME linear mapping the
+  // contract enforces, so the delta is real.
+  const targetScore = Math.min(MAX_SCORE, score + SCORE_STEP);
+  const targetLimit = creditLimitForScore(targetScore);
+  const pointsToGo = targetScore - score;
+  const limitDelta = Math.max(0, targetLimit - currentLimit);
+
+  const pctNow = clamp01((score - MIN_SCORE) / (MAX_SCORE - MIN_SCORE));
+  const pctNext = clamp01((targetScore - MIN_SCORE) / (MAX_SCORE - MIN_SCORE));
 
   return (
     <div
@@ -57,7 +62,7 @@ export function R3NextTier() {
         boxSizing: 'border-box',
       }}
     >
-      <SectionOpener label="Next tier" />
+      <SectionOpener label="Next 50 points" />
 
       <div>
         <div
@@ -70,7 +75,7 @@ export function R3NextTier() {
             marginBottom: 4,
           }}
         >
-          at score {r.nextTierThreshold} you can borrow up to
+          at score {targetScore} you can borrow up to
         </div>
         <div
           style={{
@@ -82,7 +87,7 @@ export function R3NextTier() {
             color: T.text,
           }}
         >
-          ${r.nextTierLimit.toLocaleString()}
+          ${targetLimit.toLocaleString()}
         </div>
         <div
           style={{
@@ -120,7 +125,7 @@ export function R3NextTier() {
               background: T.text,
             }}
           />
-          {/* path-to-next, faint */}
+          {/* path-to-target, faint */}
           <div
             style={{
               position: 'absolute',
@@ -142,7 +147,7 @@ export function R3NextTier() {
           >
             <Solid size={14} color={T.text} />
           </span>
-          {/* next-tier marker */}
+          {/* target marker */}
           <span
             style={{
               position: 'absolute',
@@ -164,8 +169,8 @@ export function R3NextTier() {
             letterSpacing: '0.06em',
           }}
         >
-          <span>{SCORE_MIN}</span>
-          <span>{SCORE_MAX}</span>
+          <span>{MIN_SCORE}</span>
+          <span>{MAX_SCORE}</span>
         </div>
         <div
           style={{
@@ -178,17 +183,17 @@ export function R3NextTier() {
           }}
         >
           <span>
-            <strong style={{ fontWeight: 500 }}>{r.score}</strong> · you are here
+            <strong style={{ fontWeight: 500 }}>{score}</strong> · you are here
           </span>
           <span style={{ color: T.stone }}>
-            {pointsToGo} points to <strong style={{ fontWeight: 500, color: T.text }}>{r.nextTierThreshold}</strong>
+            {pointsToGo} points to <strong style={{ fontWeight: 500, color: T.text }}>{targetScore}</strong>
           </span>
         </div>
       </div>
 
       <div style={{ height: 1, background: T.rule, margin: '4px 0' }} />
 
-      {/* Side-by-side current vs next. */}
+      {/* Side-by-side today vs at the milestone. One flat product rate — only the limit moves. */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
           <span
@@ -215,7 +220,7 @@ export function R3NextTier() {
             ${currentLimit.toLocaleString()}
           </span>
           <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, letterSpacing: '0.04em' }}>
-            best rate {r.currentBestRate}%
+            flat rate {UNRUGD_RATE}%
           </span>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -228,7 +233,7 @@ export function R3NextTier() {
               textTransform: 'uppercase',
             }}
           >
-            at {r.nextTierThreshold}
+            at {targetScore}
           </span>
           <span
             style={{
@@ -240,10 +245,10 @@ export function R3NextTier() {
               lineHeight: 1,
             }}
           >
-            ${r.nextTierLimit.toLocaleString()}
+            ${targetLimit.toLocaleString()}
           </span>
           <span style={{ fontFamily: F.mono, fontSize: 11, color: T.accent, letterSpacing: '0.04em' }}>
-            best rate {r.nextTierRate}% · ↓ {rateDelta.toFixed(1)}%
+            same flat rate
           </span>
         </div>
       </div>

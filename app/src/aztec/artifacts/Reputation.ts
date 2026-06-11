@@ -113,6 +113,9 @@ admin: {
   /** Type-safe wrappers for the public methods exposed by the contract. */
   public declare methods: {
     
+    /** assert_attestation(owner: struct, id: field, reputation_source_id: integer) */
+    assert_attestation: ((owner: AztecAddressLike, id: FieldLike, reputation_source_id: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** constructor(admin: struct) */
     constructor: ((admin: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 

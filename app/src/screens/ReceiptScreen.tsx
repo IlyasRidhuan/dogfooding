@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { T, F, type LoanStatus } from '@/tokens';
 import {
   Chrome,
@@ -11,42 +11,134 @@ import {
   Stat,
   StatusBadge,
 } from '@/components';
-import type { Loan } from '@/data/types';
+import type { Loan, PaymentReceiptState } from '@/data/types';
 import { fetchLoanById, fmtAddr } from '@/data/loans';
-import { FEATURED_LOAN, NEXT_PAYMENT } from '@/data/fixtures';
+import { fetchRepaymentReceipts, type RawReceipt } from '@/data/reputation';
+import { computeSchedule, paymentSplit } from '@/data/loanSchedule';
+import { FEATURED_LOAN } from '@/data/fixtures';
 import { useAztec } from '@/aztec/AztecProvider';
+
+// 30-day "month", matching the cadence math in loans.ts.
+const MONTH_SECS = 2_592_000;
+
+const fmtDay = (ms: number): string =>
+  new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+// Map a RepaymentReceipt — what the FINAL repay() leaves behind once the LoanNote is consumed —
+// into the fully-repaid Loan view: remaining $0, payments N of N, no next due. Receipts carry no
+// starting timestamp, so the covered-date comes from the nav state when available.
+function settledFromReceipt(r: RawReceipt, id: string, paid: PaymentReceiptState | null): Loan {
+  const sched = computeSchedule({
+    principal: r.principal,
+    aprInBps: r.aprInBps,
+    durationSecs: r.durationSecs,
+    freqSecs: r.freqSecs,
+  });
+  const n = Number(sched.numberOfPayments);
+  const finalSplit =
+    n > 0 ? paymentSplit(r.principal, sched, BigInt(n)) : { due: 0n, principalPortion: 0n };
+  const principal = Number(r.principal);
+  return {
+    id,
+    label: 'Repaid loan',
+    principal,
+    remaining: 0,
+    paidAmount: principal,
+    rate: Number(r.aprInBps) / 100,
+    termMonths: Math.max(1, Math.round(Number(r.durationSecs) / MONTH_SECS)),
+    monthlyPayment: Number(sched.payment),
+    paymentsMade: n,
+    paymentsTotal: n,
+    nextDueDate: '',
+    finalPaymentDate: paid?.dueDate ?? '',
+    status: 'paid',
+    nextPaymentPrincipal: 0,
+    nextPaymentInterest: 0,
+    lastPaymentPrincipal: Number(finalSplit.principalPortion),
+    lastPaymentInterest: Number(finalSplit.due - finalSplit.principalPortion),
+    lastDueDate: paid?.dueDate ?? '',
+  };
+}
 
 export function ReceiptScreen() {
   const nav = useNavigate();
   const { loanId } = useParams<{ loanId: string }>();
   const id = loanId ?? FEATURED_LOAN.id;
   const { accounts, lending } = useAztec();
+  // Exact figures of the payment just made (incl. the real tx hash), handed over by the pay screen.
+  const paid = (useLocation().state ?? null) as PaymentReceiptState | null;
 
+  // The CURRENT loan state. The repay tx has already MINED by the time this screen renders (the pay
+  // screen awaits the mined receipt before navigating), so a fresh read returns the POST-payment
+  // note: paymentsMade incremented, remaining reduced, next-payment fields describing the FOLLOWING
+  // payment. After the FINAL payment the note is replaced by a RepaymentReceipt, so a null loan read
+  // plus a receipt means "settled".
   const [loan, setLoan] = useState<Loan | null>(null);
+  const [loading, setLoading] = useState(true);
   useEffect(() => {
     let cancelled = false;
-    fetchLoanById(lending, accounts.borrower.address, id)
-      .then((l) => !cancelled && setLoan(l))
-      .catch(() => {});
+    const owner = accounts.borrower.address;
+    (async () => {
+      try {
+        const l = await fetchLoanById(lending, owner, id);
+        if (cancelled) return;
+        if (l) {
+          setLoan(l);
+          return;
+        }
+      } catch (e) {
+        console.warn('receipt: loan read failed', e);
+      }
+      try {
+        const receipts = await fetchRepaymentReceipts(lending, owner);
+        if (cancelled || receipts.length === 0) return;
+        // Receipts carry no loan_id, so match on the pre-payment principal from the nav state,
+        // falling back to the newest receipt (the one the final payment just minted).
+        const match =
+          (paid && receipts.find((r) => Number(r.principal) === paid.loanPrincipal)) ??
+          receipts[receipts.length - 1];
+        setLoan(settledFromReceipt(match, id, paid));
+      } catch (e) {
+        console.warn('receipt: repayment receipts read failed', e);
+      }
+    })().finally(() => {
+      if (!cancelled) setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
-  }, [lending, accounts, id]);
+  }, [lending, accounts, id, paid]);
 
-  const L = loan ?? FEATURED_LOAN;
-  // The payment just made (the upcoming scheduled payment of the current loan) and the projected
-  // state after applying it.
-  const paidPrincipal = L.nextPaymentPrincipal ?? NEXT_PAYMENT.principal;
-  const paidInterest = L.nextPaymentInterest ?? NEXT_PAYMENT.interest;
-  const paidAmount = paidPrincipal + paidInterest;
-  const [paidWhole, paidCents] = paidAmount.toFixed(2).split('.');
-  const afterRemaining = Math.max(0, L.remaining - paidPrincipal);
-  const afterPaid = L.paidAmount + paidPrincipal;
-  const afterPaymentsMade = L.paymentsMade + 1;
+  // Fixture stands in ONLY while the read is in flight; afterwards, live values or honest '—'.
+  const L = loan ?? (loading ? FEATURED_LOAN : null);
+  const money = (v: number | null | undefined) => (v == null ? '—' : `$${v.toLocaleString()}`);
+
+  // The payment JUST MADE. Nav state is exact; on a refresh/deep link reconstruct it from the
+  // post-tx note (the just-made payment = payment number `paymentsMade`, 1-based — the note's
+  // last-payment fields).
+  const paidPrincipal = paid?.principal ?? loan?.lastPaymentPrincipal ?? null;
+  const paidInterest = paid?.interest ?? loan?.lastPaymentInterest ?? null;
+  const paidAmount =
+    paid?.amount ?? (paidPrincipal !== null && paidInterest !== null ? paidPrincipal + paidInterest : null);
+  const [paidWhole, paidCents] = (paidAmount ?? 0).toFixed(2).split('.');
+  const postedDate = paid ? fmtDay(paid.postedAtMs) : loan?.lastDueDate || '—';
+  const postedTime = paid ? `${new Date(paid.postedAtMs).toISOString().slice(11, 16)} UTC` : null;
+  const txShort = paid?.txHash ? fmtAddr(paid.txHash) : null;
   const borrowerAddr = fmtAddr(accounts.borrower.address.toString());
-  // The payment AFTER the one just made (fixed installment; date from the schedule).
-  const nextDue = (L.afterNextDueDate ?? NEXT_PAYMENT.afterNextDue).split(',')[0];
-  const settledAfter = !nextDue;
+
+  // "After this payment" = the post-tx loan state read directly (NOT pre-payment projections —
+  // those would double-count the payment).
+  const paymentsMade = L?.paymentsMade ?? 0;
+  const paymentsTotal = L?.paymentsTotal ?? 0;
+
+  // The NEXT payment: the post-tx note's upcoming split (exact, covers an off-installment final
+  // payment), falling back to the fixed installment.
+  const settledAfter = L !== null && paymentsTotal > 0 && paymentsMade >= paymentsTotal;
+  const nextDue = L && !settledAfter ? (L.nextDueDate || '').split(',')[0] : '';
+  const nextAmount =
+    L && !settledAfter
+      ? (L.nextPaymentPrincipal ?? 0) + (L.nextPaymentInterest ?? 0) || L.monthlyPayment
+      : null;
 
   return (
     <Chrome tab="UNRUGD — payment received" url={`unrugd.xyz/loans/${id}/pay/done`} navActive="loans">
@@ -72,7 +164,9 @@ export function ReceiptScreen() {
               gap: 8,
             }}
           >
-            <Diamond size={9} color={T.accent2} /> Payment posted · 14:32 UTC · Tx 0x4a7b…1de2
+            <Diamond size={9} color={T.accent2} /> Payment posted
+            {postedTime ? ` · ${postedTime}` : ''}
+            {txShort ? ` · Tx ${txShort}` : ''}
           </div>
           <h1
             style={{
@@ -90,8 +184,8 @@ export function ReceiptScreen() {
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <SectionOpener label={`Loan №${L.id} · After this payment`}>
-            <StatusBadge status={L.status as LoanStatus} />
+          <SectionOpener label={`Loan №${L?.id ?? id} · After this payment`}>
+            {L && <StatusBadge status={L.status as LoanStatus} />}
           </SectionOpener>
           <div
             style={{
@@ -124,7 +218,7 @@ export function ReceiptScreen() {
                   color: T.text,
                 }}
               >
-                ${afterRemaining.toLocaleString()}
+                {money(L?.remaining)}
               </div>
             </div>
             <div>
@@ -140,12 +234,16 @@ export function ReceiptScreen() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds total={L.paymentsTotal} paid={afterPaymentsMade} />
+                <ProgressDiamonds total={paymentsTotal} paid={paymentsMade} />
               </div>
             </div>
-            <Stat label="paid" value={`$${afterPaid.toLocaleString()}`} sub={`${afterPaymentsMade} of ${L.paymentsTotal}`} />
-            <Stat label="monthly" value={`$${L.monthlyPayment.toLocaleString()}`} />
-            <Stat label="rate" value={`${L.rate}%`} sub="fixed" />
+            <Stat
+              label="paid"
+              value={money(L?.paidAmount)}
+              sub={L ? `${paymentsMade} of ${paymentsTotal}` : '—'}
+            />
+            <Stat label="monthly" value={money(L?.monthlyPayment)} />
+            <Stat label="rate" value={L ? `${L.rate}%` : '—'} sub="fixed" />
           </div>
         </div>
 
@@ -171,7 +269,14 @@ export function ReceiptScreen() {
                 color: T.text,
               }}
             >
-              ${paidWhole}<span style={{ fontSize: 32, letterSpacing: '-0.03em' }}>.{paidCents}</span>
+              {paidAmount === null ? (
+                '—'
+              ) : (
+                <>
+                  ${paidWhole}
+                  <span style={{ fontSize: 32, letterSpacing: '-0.03em' }}>.{paidCents}</span>
+                </>
+              )}
             </div>
             <div
               style={{
@@ -182,12 +287,12 @@ export function ReceiptScreen() {
                 marginTop: 4,
               }}
             >
-              USDC · posted {L.nextDueDate || '—'}
+              USDC · posted {postedDate}
             </div>
             <div style={{ height: 1, background: T.ruleSoft, margin: '12px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <KV label="Principal" value={`$${paidPrincipal.toFixed(2)}`} />
-              <KV label="Interest" value={`$${paidInterest.toFixed(2)}`} />
+              <KV label="Principal" value={paidPrincipal === null ? '—' : `$${paidPrincipal.toFixed(2)}`} />
+              <KV label="Interest" value={paidInterest === null ? '—' : `$${paidInterest.toFixed(2)}`} />
               <KV label="Fee" value="$0.00" />
               <KV label="From" value={borrowerAddr} />
             </div>
@@ -234,7 +339,7 @@ export function ReceiptScreen() {
                 marginTop: 10,
               }}
             >
-              {settledAfter ? 'Settled' : nextDue}
+              {settledAfter ? 'Settled' : nextDue || '—'}
             </div>
             <div
               style={{
@@ -245,12 +350,9 @@ export function ReceiptScreen() {
                 marginTop: 4,
               }}
             >
-              {settledAfter ? 'Loan fully repaid' : `$${L.monthlyPayment.toLocaleString()}`}
+              {settledAfter ? 'Loan fully repaid' : money(nextAmount)}
             </div>
             <div style={{ height: 1, background: T.btnFg, opacity: 0.25, margin: '12px 0' }} />
-            <div style={{ fontSize: 12, lineHeight: 1.45, fontFamily: F.text, opacity: 0.85 }}>
-              Auto-debits from your wallet. We'll remind you the day before.
-            </div>
             <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
               <button
                 onClick={() => nav('/loans')}

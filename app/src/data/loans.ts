@@ -107,8 +107,18 @@ export function toLoan(r: RawLoan): Loan {
   const afterNextDueDate =
     settled || nextK >= paymentsTotal ? '' : fmtDate(r.startTs + BigInt(nextK + 1) * r.freqSecs);
 
+  // The MOST RECENT payment's split + scheduled date (payment number `paymentsMade`, 1-based) — the
+  // receipt screen reads the loan AFTER the repay tx mined, so this is the payment it just receipted.
+  const lastK = r.paymentsMade;
+  const lastSplit =
+    lastK > 0 ? paymentSplit(r.principal, sched, BigInt(lastK)) : { due: 0n, principalPortion: 0n };
+  const lastPaymentPrincipal = Number(lastSplit.principalPortion);
+  const lastPaymentInterest = Number(lastSplit.due - lastSplit.principalPortion);
+  const lastDueDate = lastK > 0 ? fmtDate(r.startTs + BigInt(lastK) * r.freqSecs) : '';
+
   return {
     id: `L-${r.loanIdHex.slice(-6).toUpperCase()}`,
+    loanIdHex: r.loanIdHex,
     label: getLoanLabel(r.loanIdHex) ?? 'Untitled loan',
     principal,
     remaining,
@@ -126,6 +136,9 @@ export function toLoan(r: RawLoan): Loan {
     nextPaymentPrincipal,
     nextPaymentInterest,
     afterNextDueDate,
+    lastPaymentPrincipal,
+    lastPaymentInterest,
+    lastDueDate,
   };
 }
 

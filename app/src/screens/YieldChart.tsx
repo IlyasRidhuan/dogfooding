@@ -1,6 +1,9 @@
 import { T, F } from '@/tokens';
 
-/* Cumulative-yield chart for LP1. Static hi-fi reproduction. */
+/* Cumulative-yield chart for LP1. Static hi-fi reproduction — DEMO DATA, labelled as such below.
+ * It cannot be derived from chain state: the sandbox chain is minutes old (no 12-month history),
+ * repayment Transfer logs carry only amount_paid (not the interest/principal split), and
+ * historical share prices would need archival simulates the node doesn't offer cheaply. */
 export function YieldChart() {
   const pts = [0, 920, 2050, 3180, 4310, 5760, 7020, 8510, 9980, 11340, 12690, 13720, 14820];
   const max = 16000;
@@ -50,6 +53,17 @@ export function YieldChart() {
         {months.map((m, i) => (
           <span key={i}>{m}</span>
         ))}
+      </div>
+      <div
+        style={{
+          marginTop: 8,
+          fontFamily: F.mono,
+          fontSize: 9,
+          color: T.stone,
+          letterSpacing: '0.06em',
+        }}
+      >
+        illustrative shape — demo data, not derived from chain history
       </div>
     </div>
   );

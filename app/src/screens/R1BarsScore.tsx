@@ -1,18 +1,36 @@
+import { useMemo } from 'react';
 import { T, F } from '@/tokens';
 import { SectionOpener } from '@/components';
+import { contributingSources, IDENTITY_WEIGHT, MAX_WEIGHTS } from '@/data/sources';
+import { MIN_SCORE, MAX_SCORE, scoreFromWeights } from '@/data/creditScore';
+import { REPUTATION } from '@/data/fixtures';
+import { displayScore } from '@/data/reputation';
+import { useApplicationState } from '@/state/ApplicationState';
+import { useReputationSummary } from '@/aztec/useReputationSummary';
 
 const VIZ_W = 460;
 const VIZ_H = 560;
 
-const SOURCES: Array<[string, number]> = [
-  ['Credit bureau', 7],
-  ['Social vouches', 6],
-  ['Income', 6],
-  ['Identity', 5],
-  ['On-chain history', 5],
-];
-
+/* R1 · Score — the on-chain recorded score plus the contributing sources behind it. */
 export function R1BarsScore() {
+  const { pickedOptional } = useApplicationState();
+  const summary = useReputationSummary();
+
+  // Identity + whatever was picked on O2 (the same set O4 scored), in canonical order.
+  const contributing = useMemo(() => contributingSources(pickedOptional), [pickedOptional]);
+  const maxContributingWeight = Math.max(...contributing.map((s) => s.weight));
+
+  // Headline score: the agency's recorded score note(s), else the band inverted from the on-chain
+  // credit limit (no score note yet). While loading, the fixture; once loaded with nothing on-chain,
+  // the weight-derived estimate (the same figure O4 offers).
+  const weightScore = scoreFromWeights(
+    contributing.reduce((sum, s) => sum + s.weight, 0),
+    MAX_WEIGHTS,
+  );
+  const score = displayScore(summary, summary ? weightScore : REPUTATION.score);
+  // How far the picked sources lifted the score above the identity-only floor.
+  const sinceIdentityOnly = Math.max(0, score - scoreFromWeights(IDENTITY_WEIGHT, MAX_WEIGHTS));
+
   return (
     <div
       style={{
@@ -40,16 +58,16 @@ export function R1BarsScore() {
           color: T.text,
         }}
       >
-        724
+        {score}
       </div>
       <div style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, letterSpacing: '0.04em' }}>
-        ↑ 18 this month · 300 — 850 range
+        +{sinceIdentityOnly} since identity-only · {MIN_SCORE} — {MAX_SCORE} range
       </div>
       <div style={{ height: 1, background: T.rule, margin: '4px 0' }} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {SOURCES.map(([name, w]) => (
+        {contributing.map((s) => (
           <div
-            key={name}
+            key={s.key}
             style={{
               display: 'grid',
               gridTemplateColumns: '1fr 100px 26px',
@@ -57,7 +75,7 @@ export function R1BarsScore() {
               gap: 10,
             }}
           >
-            <span style={{ fontFamily: F.text, fontSize: 12, color: T.text }}>{name}</span>
+            <span style={{ fontFamily: F.text, fontSize: 12, color: T.text }}>{s.name}</span>
             <div
               style={{
                 height: 6,
@@ -66,9 +84,16 @@ export function R1BarsScore() {
                 position: 'relative',
               }}
             >
-              <div style={{ position: 'absolute', inset: 0, width: `${w * 11}%`, background: T.accent }} />
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: `${(s.weight / maxContributingWeight) * 100}%`,
+                  background: T.accent,
+                }}
+              />
             </div>
-            <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, textAlign: 'right' }}>+{w}</span>
+            <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, textAlign: 'right' }}>+{s.weight}</span>
           </div>
         ))}
       </div>

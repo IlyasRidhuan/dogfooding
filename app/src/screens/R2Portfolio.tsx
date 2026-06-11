@@ -1,23 +1,48 @@
+import { useMemo } from 'react';
 import { T, F } from '@/tokens';
 import { SectionOpener } from '@/components';
+import { contributingSources, MAX_WEIGHTS } from '@/data/sources';
+import { MIN_LIMIT, creditLimitForScore, scoreFromWeights } from '@/data/creditScore';
+import { useApplicationState } from '@/state/ApplicationState';
+import { useReputationSummary } from '@/aztec/useReputationSummary';
 
 const VIZ_W = 460;
 const VIZ_H = 560;
 
-const SEGMENTS = [
-  { name: 'Credit bureau',    pct: 28 },
-  { name: 'Income',           pct: 24 },
-  { name: 'On-chain history', pct: 18 },
-  { name: 'DAO',              pct: 10 },
-  { name: 'Identity',         pct: 8 },
-  { name: 'Vouches',          pct: 7 },
-  { name: 'Other',            pct: 5 },
-];
-
 const fill = (i: number): string =>
-  [T.text, T.accent, T.stone, T.accent2, T.stoneSoft, T.text, T.rule][i] ?? T.text;
+  [T.text, T.accent, T.stone, T.accent2, T.stoneSoft, T.text, T.rule][i % 7] ?? T.text;
 
+/* R2 · Limit composition — the on-chain credit limit, attributed across the contributing sources
+ * in proportion to their weights (plus the $500 base floor every borrower gets). */
 export function R2Portfolio() {
+  const { pickedOptional } = useApplicationState();
+  const summary = useReputationSummary();
+
+  // Identity + whatever was picked on O2 (the same set the score was derived from).
+  const contributing = useMemo(() => contributingSources(pickedOptional), [pickedOptional]);
+  const sumWeights = contributing.reduce((sum, s) => sum + s.weight, 0);
+
+  // Headline: the on-chain credit limit (CreditLineNote.limit). Until it loads — or before a line is
+  // open — the weight-derived estimate (the figure O4 offers). The old $24,800 fixture exceeded the
+  // contract's $20,000 cap, so it is never shown.
+  const estimate = creditLimitForScore(scoreFromWeights(sumWeights, MAX_WEIGHTS));
+  const limit = summary && summary.limit > 0 ? summary.limit : estimate;
+
+  // Weight-proportional attribution over the band above the $500 floor: pct_i = w_i / sum(w),
+  // dollars_i = pct_i * (limit - MIN_LIMIT); plus a "Base" segment for the floor itself.
+  const band = Math.max(0, limit - MIN_LIMIT);
+  const segments = useMemo(
+    () => [
+      { key: 'base', name: 'Base', dollars: Math.min(limit, MIN_LIMIT) },
+      ...contributing.map((s) => ({
+        key: s.key,
+        name: s.name,
+        dollars: Math.round((s.weight / sumWeights) * band),
+      })),
+    ],
+    [contributing, sumWeights, band, limit],
+  );
+
   return (
     <div
       style={{
@@ -45,24 +70,27 @@ export function R2Portfolio() {
           color: T.text,
         }}
       >
-        $24,800
+        ${limit.toLocaleString()}
       </div>
       <div style={{ display: 'flex', height: 26, border: `1px solid ${T.text}`, marginTop: 6 }}>
-        {SEGMENTS.map((s, i) => (
+        {segments.map((s, i) => (
           <div
-            key={s.name}
+            key={s.key}
             style={{
-              width: `${s.pct}%`,
+              width: `${(s.dollars / limit) * 100}%`,
               background: fill(i),
-              borderRight: i < SEGMENTS.length - 1 ? `1px solid ${T.bg}` : 'none',
+              borderRight: i < segments.length - 1 ? `1px solid ${T.bg}` : 'none',
             }}
           />
         ))}
       </div>
+      <div style={{ fontFamily: F.mono, fontSize: 10, color: T.stoneSoft, letterSpacing: '0.06em' }}>
+        estimated attribution
+      </div>
       <div style={{ display: 'flex', flexDirection: 'column', marginTop: 4 }}>
-        {SEGMENTS.map((s, i) => (
+        {segments.map((s, i) => (
           <div
-            key={s.name}
+            key={s.key}
             style={{
               display: 'grid',
               gridTemplateColumns: '14px 1fr 64px 40px',
@@ -75,9 +103,11 @@ export function R2Portfolio() {
             <span style={{ width: 11, height: 11, background: fill(i), border: `1px solid ${T.text}` }} />
             <span style={{ fontFamily: F.text, fontSize: 12, color: T.text }}>{s.name}</span>
             <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, textAlign: 'right' }}>
-              ${(248 * s.pct).toLocaleString()}
+              ${s.dollars.toLocaleString()}
             </span>
-            <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, textAlign: 'right' }}>{s.pct}%</span>
+            <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, textAlign: 'right' }}>
+              {Math.round((s.dollars / limit) * 100)}%
+            </span>
           </div>
         ))}
       </div>

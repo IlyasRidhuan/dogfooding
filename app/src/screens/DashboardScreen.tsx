@@ -14,11 +14,39 @@ import {
 } from '@/components';
 import { ALL_LOANS, REPUTATION } from '@/data/fixtures';
 import { fetchActiveLoans } from '@/data/loans';
+import { contributingSources, IDENTITY_WEIGHT, MAX_WEIGHTS, SOURCES } from '@/data/sources';
+import { MIN_SCORE, MAX_SCORE, scoreFromWeights } from '@/data/creditScore';
+import { displayScore } from '@/data/reputation';
+import { useApplicationState } from '@/state/ApplicationState';
 import { useAztec } from '@/aztec/AztecProvider';
+import { useReputationSummary } from '@/aztec/useReputationSummary';
+
+// The "next milestone" the reputation panel points at: +50 points on the real linear curve (there
+// are no tiers and one flat product rate — only the limit moves with score).
+const SCORE_STEP = 50;
 
 export function DashboardScreen() {
   const nav = useNavigate();
   const { accounts, lending } = useAztec();
+  const { pickedOptional } = useApplicationState();
+
+  // On-chain reputation figures (score notes, limit, payment counts); null while loading.
+  const summary = useReputationSummary();
+  // Same score source as the reputation panels: recorded score note(s), else inverted from the
+  // on-chain limit; fixture while loading, weight-derived estimate when nothing is on-chain yet.
+  const contributing = contributingSources(pickedOptional);
+  const weightScore = scoreFromWeights(
+    contributing.reduce((sum, s) => sum + s.weight, 0),
+    MAX_WEIGHTS,
+  );
+  const score = displayScore(summary, summary ? weightScore : REPUTATION.score);
+  const sinceIdentityOnly = Math.max(0, score - scoreFromWeights(IDENTITY_WEIGHT, MAX_WEIGHTS));
+  const targetScore = Math.min(MAX_SCORE, score + SCORE_STEP);
+  const scorePct = Math.max(0, Math.min(1, (score - MIN_SCORE) / (MAX_SCORE - MIN_SCORE)));
+  // On-time payments across active loans + repaid receipts; fixture only while the read is in flight.
+  const paymentsOnTime = summary ? summary.paymentsOnTime : REPUTATION.onTimeCount;
+  const paymentsMade = summary ? summary.paymentsMade : REPUTATION.onTimeTotal;
+  const sourcesConnected = 1 + pickedOptional.size;
   // The borrower's real loans, read from the lending contract (null while loading). Falls back to
   // the seeded fixtures until the borrower has drawn any, and on read error.
   const [realLoans, setRealLoans] = useState<Loan[] | null>(null);
@@ -149,10 +177,10 @@ export function DashboardScreen() {
                   color: T.text,
                 }}
               >
-                {REPUTATION.score}
+                {score}
               </span>
               <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, letterSpacing: '0.04em' }}>
-                ↑ {REPUTATION.delta30d} / 30d
+                +{sinceIdentityOnly} since identity-only
               </span>
             </div>
             <div
@@ -163,17 +191,15 @@ export function DashboardScreen() {
                 border: `1px solid ${T.rule}`,
               }}
             >
-              <div style={{ height: '100%', width: '85%', background: T.text }} />
+              <div style={{ height: '100%', width: `${scorePct * 100}%`, background: T.text }} />
             </div>
             <div style={{ marginTop: 8, fontFamily: F.mono, fontSize: 10, color: T.stone, letterSpacing: '0.04em' }}>
-              {REPUTATION.nextTierThreshold - REPUTATION.score} to score {REPUTATION.nextTierThreshold} · rate drops to{' '}
-              {REPUTATION.nextTierRate}%
+              {targetScore - score} to score {targetScore}
             </div>
             <div style={{ height: 1, background: T.ruleSoft, margin: '14px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <KV label="On-time payments" value={`${REPUTATION.onTimeCount} / ${REPUTATION.onTimeTotal}`} />
-              <KV label="Sources connected" value={`${REPUTATION.sourcesConnected} of ${REPUTATION.sourcesTotal}`} />
-              <KV label="Wallet age" value="4y 2mo" />
+              <KV label="On-time payments" value={`${paymentsOnTime} / ${paymentsMade}`} />
+              <KV label="Sources connected" value={`${sourcesConnected} of ${SOURCES.length}`} />
             </div>
             <div style={{ marginTop: 14 }}>
               <GhostBtn style={{ width: '100%', justifyContent: 'center', display: 'flex' }}>

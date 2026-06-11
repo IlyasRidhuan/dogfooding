@@ -15,11 +15,12 @@ pub contract CreditAgency {
         traits::{Deserialize, Packable, Serialize, ToField},
     };
     use aztec::state_vars::{Map, Owned, PrivateSet, PublicImmutable, PublicMutable};
+    use reputation_contract::Reputation;
 
     use super::strike_note::{compute_partial_commitment, StrikeNote};
     use aztec::note::{
         note_getter::MAX_NOTES_PER_PAGE, note_getter_options::NoteGetterOptions,
-        note_interface::NoteProperties,
+        note_interface::NoteProperties, note_viewer_options::NoteViewerOptions,
     };
     use aztec::utils::comparison::Comparator;
     use std::embedded_curve_ops::EmbeddedCurvePoint;
@@ -260,6 +261,31 @@ pub contract CreditAgency {
             .at(owner)
             .insert(CreditScoreNote { id, reputation_source_id, score })
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+    }
+
+    /// Record a private creditworthiness score that is BACKED by a reputation attestation: verifies with
+    /// the reputation contract that the caller holds a live attestation note for this source before
+    /// inserting the score note. Use record_score for sources with no attestation behind them.
+    #[external("private")]
+    fn record_attested_score(id: Field, reputation_source_id: u16, score: u128) {
+        let owner = self.msg_sender();
+        let reputation = self.storage.reputation.read();
+        self.call(Reputation::at(reputation).assert_attestation(owner, id, reputation_source_id));
+        self
+            .storage
+            .scores
+            .at(owner)
+            .insert(CreditScoreNote { id, reputation_source_id, score })
+            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+    }
+
+    /// Read the caller's credit-score notes off-chain, via the PXE's discovered notes (utility, not
+    /// a tx). One note per (identity, reputation source).
+    #[external("utility")]
+    unconstrained fn get_scores(
+        owner: AztecAddress,
+    ) -> BoundedVec<CreditScoreNote, MAX_NOTES_PER_PAGE> {
+        self.storage.scores.at(owner).view_notes(NoteViewerOptions::new())
     }
 
     // -------------------------------------------------------------------------------------------

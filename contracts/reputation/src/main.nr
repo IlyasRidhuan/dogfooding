@@ -155,6 +155,24 @@ pub contract Reputation {
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
     }
 
+    /// Asserts `owner` holds a live attestation note for `reputation_source_id`. Called by the credit
+    /// agency (cross-contract, private) before recording an attested score; the owner's PXE supplies the
+    /// note, so nothing is revealed. `id` is the CALLER's scoped id for the subject; it is linked (stub)
+    /// to the note's reputation-scoped secret_reputation_id rather than compared for equality.
+    #[external("private")]
+    fn assert_attestation(owner: AztecAddress, id: Field, reputation_source_id: u16) {
+        let options = NoteGetterOptions::new()
+            .select(
+                ReputationNote::properties().reputation_source_id,
+                Comparator.EQ,
+                reputation_source_id as Field,
+            )
+            .set_limit(1);
+        let notes = self.storage.reputation_notes.at(owner).get_notes(options);
+        assert(notes.len() == 1, "no live attestation for this source");
+        assert_linked(notes.get(0).note.secret_reputation_id, id);
+    }
+
     // Genesis uniqueness nullifier, keyed on the (secret) identity + source
     // Excludes the tier id as we want mutual exclusivity across all tiers.
     #[contract_library_method]

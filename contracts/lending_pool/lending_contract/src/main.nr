@@ -84,7 +84,7 @@ pub contract Lending {
         status: u8,
     }
 
-    #[derive(Eq, Packable)]
+    #[derive(Eq, Packable, Serialize, Deserialize)]
     #[note]
     pub struct RepaymentReceipt {
         owner_id: Field,
@@ -360,6 +360,15 @@ pub contract Lending {
         owner: AztecAddress,
     ) -> BoundedVec<LoanNote, MAX_NOTES_PER_PAGE> {
         self.storage.active_loans.at(owner).view_notes(NoteViewerOptions::new())
+    }
+
+    /// Read the caller's repayment receipts off-chain, via the PXE's discovered notes (utility, not
+    /// a tx). One receipt is minted per fully repaid loan.
+    #[external("utility")]
+    unconstrained fn get_repayment_receipts(
+        owner: AztecAddress,
+    ) -> BoundedVec<RepaymentReceipt, MAX_NOTES_PER_PAGE> {
+        self.storage.repayment_receipts.at(owner).view_notes(NoteViewerOptions::new())
     }
 
     /// The caller's on-chain credit limit (the CreditLineNote's `limit`), or 0 if no line is open.

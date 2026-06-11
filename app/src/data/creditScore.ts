@@ -19,6 +19,13 @@ export function creditLimitForScore(score: number): number {
   return Math.floor((raw + 50) / 100) * 100;
 }
 
+/** Inverts creditLimitForScore: recovers the score band from an on-chain limit (±3 pts from the
+ *  $100 rounding). Clamped to [MIN_SCORE, MAX_SCORE]. */
+export function scoreFromLimit(limit: number): number {
+  const s = MIN_SCORE + Math.round(((limit - MIN_LIMIT) * (MAX_SCORE - MIN_SCORE)) / (MAX_LIMIT - MIN_LIMIT));
+  return Math.max(MIN_SCORE, Math.min(s, MAX_SCORE));
+}
+
 /** Derive a FICO-range score from a set of contributing reputation-source weights: identity-only sits
  *  near the floor, all sources near the ceiling. (App-side; the contract just consumes the score.) */
 export function scoreFromWeights(sumWeights: number, maxWeights: number): number {

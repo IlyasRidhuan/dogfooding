@@ -999,13 +999,23 @@ pub contract Vault {
         let total_assets = self.internal._total_assets();
         let total_supply = self.internal._total_supply_of_shares();
         let vault_offset = self.storage.vault_offset.read();
-        _convert_to_assets(
+        let position = _convert_to_assets(
             owner_shares,
             total_assets,
             total_supply,
             vault_offset,
             ROUND_DOWN,
-        )
+        );
+        // Lending-vault cap: total_assets includes principal currently out on loan, but a
+        // withdrawal pays from the vault's LIQUID token balance only. Without this cap a
+        // max_withdraw-sized redeem reverts inside the asset transfer ("Balance too low").
+        let asset_token = self.storage.asset.read();
+        let liquid = self.view(Token::at(asset_token).balance_of_public(self.address));
+        if position < liquid {
+            position
+        } else {
+            liquid
+        }
     }
 
     /// @dev Allows an on-chain or off-chain user to simulate the effects of their withdraw at the current block, given current on-chain conditions.
@@ -1031,7 +1041,23 @@ pub contract Vault {
     #[view]
     fn max_redeem(owner: AztecAddress) -> u128 {
         let shares_token = self.storage.shares.read();
-        self.view(Token::at(shares_token).balance_of_public(owner))
+        let owner_shares = self.view(Token::at(shares_token).balance_of_public(owner));
+        // Same liquidity cap as max_withdraw, expressed in shares: the most shares that the
+        // vault's liquid balance can actually pay out right now (rounded down, pool-favoring).
+        let asset_token = self.storage.asset.read();
+        let liquid = self.view(Token::at(asset_token).balance_of_public(self.address));
+        let liquid_shares = _convert_to_shares(
+            liquid,
+            self.internal._total_assets(),
+            self.internal._total_supply_of_shares(),
+            self.storage.vault_offset.read(),
+            ROUND_DOWN,
+        );
+        if owner_shares < liquid_shares {
+            owner_shares
+        } else {
+            liquid_shares
+        }
     }
 
     /// @dev Allows an on-chain or off-chain user to simulate the effects of their redeem at the current block, given current on-chain conditions.

@@ -75,6 +75,20 @@ function extractHash(res: unknown): string | undefined {
   return r?.txHash?.toString?.() ?? r?.receipt?.txHash?.toString?.();
 }
 
+/** Await the MINED receipt if send() returned a SentTx-like handle. send() can resolve before the tx
+ *  is included in a block, so without this 'done' fires while reads still see pre-tx state. */
+async function awaitMined(res: unknown): Promise<unknown> {
+  const r = res as { wait?: () => Promise<unknown> };
+  if (typeof r?.wait === 'function') {
+    try {
+      return await r.wait();
+    } catch {
+      /* wait() not supported in this shape — fall through to the raw result */
+    }
+  }
+  return res;
+}
+
 export function useProvingFlow() {
   const [state, setState] = useState<ProvingState>(INITIAL);
   const hashes = useRef<string[]>([]);
@@ -145,7 +159,8 @@ export function useProvingFlow() {
 
           const last = steps.length - 1;
           setStepStatus(i, last, 'proving');
-          const res = await sendP; // throws on revert -> error phase, row stays 'proving'
+          const sent = await sendP; // throws on revert -> error phase, row stays 'proving'
+          const res = await awaitMined(sent); // block until mined so 'done' means post-state is live
           setStepStatus(i, last, 'done');
 
           // Apportion the op's real proving wall-clock across its circuits by gates.
@@ -164,7 +179,7 @@ export function useProvingFlow() {
             return { ...prev, operations };
           });
 
-          const h = extractHash(res);
+          const h = extractHash(res) ?? extractHash(sent);
           if (h) hashes.current.push(h);
           setState((s) => ({ ...s, txHashes: [...hashes.current] }));
         }

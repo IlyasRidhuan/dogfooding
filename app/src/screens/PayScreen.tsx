@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { Fr } from '@aztec/aztec.js/fields';
 import { T, F, type LoanStatus } from '@/tokens';
 import {
   Chrome,
@@ -7,20 +8,25 @@ import {
   KV,
   PrimaryBtn,
   ProgressDiamonds,
+  ProvingModal,
   SectionOpener,
   Stat,
   StatusBadge,
 } from '@/components';
-import type { Loan } from '@/data/types';
+import type { Loan, PaymentReceiptState } from '@/data/types';
 import { fetchLoanById, fmtAddr } from '@/data/loans';
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
 import { useAztec } from '@/aztec/AztecProvider';
+import { useProvingFlow } from '@/aztec/useProvingFlow';
+
+const PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
 
 export function PayScreen() {
   const nav = useNavigate();
   const { loanId } = useParams<{ loanId: string }>();
   const id = loanId ?? FEATURED_LOAN.id;
-  const { accounts, lending, token } = useAztec();
+  const { accounts, lending, token, vault, wallet } = useAztec();
+  const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
 
   // Real loan read from the contract (null while loading / not found -> fixture fallback), plus the
   // borrower's spendable USDC balance (private — disbursed loans land in the private account).
@@ -55,8 +61,66 @@ export function PayScreen() {
   const available = borrowerBal ?? WALLET.balance;
   const month = (L.nextDueDate || '').split(' ')[0];
 
+  // Send Payment -> the lending contract's repay(loan_id, nonce). repay pops the loan note, computes
+  // this period's amortised split, and has the vault pull the payment from the borrower's PRIVATE
+  // token balance (transfer_private_to_public, #[authorize_once]). The authwit for that pull is
+  // created EXPLICITLY here and baked into the interaction: send() would auto-capture it during the
+  // wallet's pre-simulation, but profile() doesn't run that step, so without it profiling fails and
+  // the modal loses its circuit breakdown. The pull action must match the contract's exactly —
+  // amount = this period's due from the TS schedule mirror (proven parity with the Noir math), and
+  // the same nonce goes to both the authwit action and repay. Receipt shown once the tx confirms.
+  const sendPayment = async () => {
+    // No on-chain loan behind this view (fixture demo): the button is disabled, but guard anyway —
+    // faking a receipt without a tx would let "payments" happen that never move any contract state.
+    if (!loan?.loanIdHex) return;
+    const borrower = accounts.borrower.address;
+    const amountDue = BigInt(Math.round(payAmount));
+    const nonce = Fr.random();
+    const pull = await token.methods
+      .transfer_private_to_public(borrower, vault.address, amountDue, nonce)
+      .getFunctionCall();
+    const authWit = await wallet.createAuthWit(borrower, { caller: vault.address, call: pull });
+    const repayCall = lending.methods
+      .repay(Fr.fromHexString(loan.loanIdHex), nonce)
+      .with({ authWitnesses: [authWit] });
+    try {
+      await runProving(`Paying $${payAmount.toFixed(2)}`, [
+        {
+          label: `Repay loan ${L.id}`,
+          visibility: 'private', // consumes + re-issues the private LoanNote; vault pull via authwit
+          profile: () => repayCall.profile({ ...PROFILE_OPTS, from: borrower }),
+          send: () => repayCall.send({ from: borrower }),
+        },
+      ]);
+    } catch {
+      // surfaced in the modal; stay on the page
+    }
+  };
+
+  // Move to the receipt only after the user dismisses a successful proof. The receipt screen's own
+  // loan read is POST-payment (the tx has mined), so hand it the exact figures of the payment just
+  // made — its split, the due date it covered, and the real tx hash from the proving flow.
+  const onProvingClose = () => {
+    const done = proving.phase === 'done';
+    const txHash = proving.txHashes[0];
+    closeProving();
+    if (done) {
+      const state: PaymentReceiptState = {
+        amount: payAmount,
+        principal: nextPrincipal,
+        interest: nextInterest,
+        dueDate: L.nextDueDate,
+        loanPrincipal: L.principal,
+        postedAtMs: Date.now(),
+        txHash,
+      };
+      nav(`/loans/${id}/pay/done`, { state });
+    }
+  };
+
   return (
     <Chrome tab="UNRUGD — make a payment" url={`unrugd.xyz/loans/${id}/pay`} navActive="loans">
+      <ProvingModal {...proving} onClose={onProvingClose} />
       <div
         style={{
           padding: '22px 48px 18px',
@@ -253,7 +317,9 @@ export function PayScreen() {
               <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text }}>{borrowerAddr}</span>
             </div>
             <div style={{ marginTop: 18, display: 'flex', gap: 8 }}>
-              <PrimaryBtn onClick={() => nav(`/loans/${id}/pay/done`)}>Send Payment</PrimaryBtn>
+              <PrimaryBtn onClick={sendPayment} disabled={!loan?.loanIdHex}>
+                Send Payment
+              </PrimaryBtn>
               <GhostBtn onClick={() => nav('/loans')}>Cancel</GhostBtn>
             </div>
           </div>

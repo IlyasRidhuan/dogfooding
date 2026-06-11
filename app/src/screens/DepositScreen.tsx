@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -33,8 +33,6 @@ const PRESETS: Preset[] = [
 ];
 
 const fmtUsd = (n: number) => `$${n.toLocaleString('en-US')}`;
-const fmtShares = (n: number) =>
-  n.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const fmtSharesInt = (n: number) => Math.round(n).toLocaleString('en-US');
 
 export function DepositScreen() {
@@ -50,36 +48,52 @@ export function DepositScreen() {
   const [poolAssets, setPoolAssets] = useState<number | null>(null);
   const [poolLoans, setPoolLoans] = useState<number | null>(null);
   const [shareSupply, setShareSupply] = useState<number | null>(null);
-  useEffect(() => {
-    let cancelled = false;
+  // True once any live read has failed — keeps fixture values from silently passing as live data.
+  const [readFailed, setReadFailed] = useState(false);
+
+  // Named fetcher so the reads re-run after a deposit (the deposit moves price, supply and both
+  // balances) and on a poll while the screen is open. Reads fail independently and get logged
+  // instead of one rejection silently wiping the whole batch.
+  const refreshPool = useCallback(async () => {
     const owner = accounts.lender.address;
     const num = (s: unknown) => Number((s as { result?: unknown }).result ?? s);
-    (async () => {
+    const read = async (label: string, sim: () => Promise<unknown>, apply: (v: unknown) => void) => {
       try {
-        const [bal, price, owned, assets, loans, supply] = await Promise.all([
-          token.methods.balance_of_public(owner).simulate({ from: owner }),
-          // share price = assets per share; convert_to_assets truncates, so scale by 1e6 for precision.
-          vault.methods.convert_to_assets(1_000_000n).simulate({ from: owner }),
-          shares.methods.balance_of_public(owner).simulate({ from: owner }),
-          vault.methods.total_assets().simulate({ from: owner }),
-          vault.methods.total_value_of_loans().simulate({ from: owner }),
-          shares.methods.total_supply().simulate({ from: owner }),
-        ]);
-        if (cancelled) return;
-        setLenderBal(num(bal));
-        setSharePrice(num(price) / 1_000_000);
-        setSharesOwned(num(owned));
-        setPoolAssets(num(assets));
-        setPoolLoans(num(loans));
-        setShareSupply(num(supply));
-      } catch {
-        /* leave fixtures in place */
+        apply(await sim());
+      } catch (e) {
+        console.warn(`pool read failed: ${label}`, e);
+        setReadFailed(true);
       }
-    })();
-    return () => {
-      cancelled = true;
     };
+    await Promise.all([
+      read('wallet balance', () => token.methods.balance_of_public(owner).simulate({ from: owner }), (s) =>
+        setLenderBal(num(s)),
+      ),
+      // share price = assets per share; convert_to_assets truncates, so probe with 1e9 shares —
+      // a 1e6 probe rounds away the ~1e-5 price moves a single small repayment produces.
+      read('share price', () => vault.methods.convert_to_assets(1_000_000_000n).simulate({ from: owner }), (s) =>
+        setSharePrice(num(s) / 1_000_000_000),
+      ),
+      read('shares owned', () => shares.methods.balance_of_public(owner).simulate({ from: owner }), (s) =>
+        setSharesOwned(num(s)),
+      ),
+      read('total assets', () => vault.methods.total_assets().simulate({ from: owner }), (s) =>
+        setPoolAssets(num(s)),
+      ),
+      read('loans outstanding', () => vault.methods.total_value_of_loans().simulate({ from: owner }), (s) =>
+        setPoolLoans(num(s)),
+      ),
+      read('share supply', () => shares.methods.total_supply().simulate({ from: owner }), (s) =>
+        setShareSupply(num(s)),
+      ),
+    ]);
   }, [token, shares, vault, accounts]);
+
+  useEffect(() => {
+    void refreshPool();
+    const t = setInterval(() => void refreshPool(), 8_000);
+    return () => clearInterval(t);
+  }, [refreshPool]);
 
   const available = lenderBal ?? WALLET.lenderBalance;
   const livePrice = sharePrice ?? POOL.sharePrice;
@@ -87,22 +101,35 @@ export function DepositScreen() {
   const poolSize = poolAssets ?? POOL.size;
   const utilisation = poolAssets && poolAssets > 0 ? ((poolLoans ?? 0) / poolAssets) * 100 : POOL.utilisation;
 
+  // Shares actually MINTED by the last deposit (post-tx balance delta). Once set, the "shares
+  // purchased" display freezes on it — the pre-purchase quote drifts with the polled live price,
+  // but what was bought is a fact and must not move.
+  const [purchasedActual, setPurchasedActual] = useState<number | null>(null);
+
   // 'Max' tracks the live balance; the fixed presets are constant.
   const presets = useMemo(() => [...PRESETS, { label: 'Max', amount: available }], [available]);
   const amount = selectedIdx === null ? 0 : presets[selectedIdx]!.amount;
-  const sharesPurchased = livePrice > 0 ? amount / livePrice : 0;
-  const totalShares = liveShares + sharesPurchased;
+  // The vault mints an INTEGER share count rounded down (_convert_to_shares ROUND_DOWN) — quote
+  // the same way, never a fractional share.
+  const sharesPurchased = livePrice > 0 ? Math.floor(amount / livePrice) : 0;
+  // After a deposit, liveShares (refreshed) already includes the purchase — don't add it again.
+  const totalShares = purchasedActual !== null ? liveShares : liveShares + sharesPurchased;
   const positionValue = totalShares * livePrice;
   // Pool ownership after this deposit = your shares / (total supply + minted shares).
-  const newSupply = (shareSupply ?? liveShares) + sharesPurchased;
+  const newSupply =
+    purchasedActual !== null ? (shareSupply ?? liveShares) : (shareSupply ?? liveShares) + sharesPurchased;
   const newOwnershipPct = newSupply > 0 ? (totalShares / newSupply) * 100 : 0;
   const projectedYield = (amount * POOL.netApy) / 100; // APY has no on-chain source yet (kept demo)
 
-  const togglePreset = (i: number) => setSelectedIdx((prev) => (prev === i ? null : i));
+  const togglePreset = (i: number) => {
+    setPurchasedActual(null); // new selection -> back to a live quote
+    setSelectedIdx((prev) => (prev === i ? null : i));
+  };
 
   const depositIntoPool = async () => {
     if (amount <= 0) return;
     const lender = accounts.lender.address;
+    const sharesBefore = sharesOwned ?? 0;
     // Whole token units (NOT scaled by 10^18). The vault's share math does
     // assets * (total_supply + offset); scaling to 1e18 overflows u128 on the
     // second deposit. Keep amounts small + consistent with draw_down.
@@ -140,6 +167,14 @@ export function DepositScreen() {
           send: () => deposit.send({ from: lender }),
         },
       ]);
+      // The tx is mined by the time runProving resolves (the flow awaits the receipt), so this
+      // re-read picks up the post-deposit price/supply/balances immediately.
+      await refreshPool();
+      // What was ACTUALLY minted (the contract rounds down at execution-time price): freeze the
+      // displayed "shares purchased" on the balance delta so the polled price can't drift it.
+      const after = await shares.methods.balance_of_public(lender).simulate({ from: lender });
+      const afterShares = Number((after as { result?: unknown }).result ?? after);
+      setPurchasedActual(Math.max(0, afterShares - sharesBefore));
     } catch {
       // Failure is surfaced in the modal; stay on the page.
     }
@@ -263,7 +298,11 @@ export function DepositScreen() {
                 {fmtUsd(poolSize)}
               </div>
             </div>
-            <Stat label="share price" value={`$${livePrice.toFixed(4)}`} sub="NAV, live" />
+            <Stat
+              label="share price"
+              value={`$${livePrice.toFixed(6)}`}
+              sub={readFailed ? 'live read failed — demo data' : 'NAV, live'}
+            />
             <Stat label="net APY" value={`${POOL.netApy}%`} sub="trailing 30d" />
             <Stat label="utilisation" value={`${Math.round(utilisation)}%`} sub={`${fmtUsd(poolLoans ?? 0)} lent`} />
           </div>
@@ -314,7 +353,7 @@ export function DepositScreen() {
                   marginTop: 6,
                 }}
               >
-                USDC · at ${livePrice.toFixed(4)} / share
+                USDC · at ${livePrice.toFixed(6)} / share
               </div>
             </div>
 
@@ -358,11 +397,12 @@ export function DepositScreen() {
             >
               <span style={{ color: T.stone }}>Share price (NAV)</span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>
-                ${livePrice.toFixed(4)}
+                ${livePrice.toFixed(6)}
               </span>
               <span style={{ color: T.stone }}>Shares purchased</span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>
-                {fmtShares(sharesPurchased)}
+                {fmtSharesInt(purchasedActual ?? sharesPurchased)}
+                {purchasedActual !== null ? ' · minted' : ''}
               </span>
               <span style={{ color: T.stone }}>
                 Network fee
@@ -390,7 +430,7 @@ export function DepositScreen() {
                 gap: 10,
               }}
             >
-              <KV label="Shares received" value={fmtSharesInt(sharesPurchased)} big />
+              <KV label="Shares received" value={fmtSharesInt(purchasedActual ?? sharesPurchased)} big />
               <KV label="Total shares" value={fmtSharesInt(totalShares)} />
               <KV
                 label="Position value"

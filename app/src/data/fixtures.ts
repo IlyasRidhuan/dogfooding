@@ -108,8 +108,7 @@ export const REPUTATION: Reputation = {
   onTimeCount: 3,
   onTimeTotal: 3,
   sourcesConnected: 6,
-  sourcesTotal: 10,
-  walletAgeMonths: 4 * 12 + 2,
+  sourcesTotal: 9,
 };
 
 export const POOL: Pool = {
@@ -159,7 +158,6 @@ export const PROOF_ROWS: Array<ProofSource & { via: string }> = [
   { key: 'dao',      name: 'DAO membership',    via: 'Snapshot · wallet',     status: 'waiting', detail: 'verifying tenure',      weight: 4, desc: '' },
   { key: 'vouches',  name: 'Social vouches',    via: 'share link · 2 needed', status: 'waiting', detail: '0 of 2 received',       weight: 6, desc: '' },
   { key: 'github',   name: 'Developer history', via: 'zkEmail · github',      status: 'waiting', detail: 'request sent',          weight: 4, desc: '' },
-  { key: 'edu',      name: 'Education',         via: 'Diploma upload',        status: 'upload',  detail: 'PDF or scan',           weight: 4, desc: '' },
   { key: 'tax',      name: 'Tax filings',       via: 'IRS transcript',        status: 'upload',  detail: 'most recent return',    weight: 5, desc: '' },
 ];
 

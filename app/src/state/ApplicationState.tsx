@@ -24,6 +24,32 @@ const DEFAULT_DRAFT: LoanDraft = {
   name: '',
 };
 
+/* The picked optional sources persist in localStorage (same pattern as data/loanLabels.ts) so the
+ * derived reputation displays (score, limit attribution, source counts) survive a reload instead of
+ * resetting to the default pick. Stored as an array, hydrated back into a Set. */
+const PICKED_STORAGE_KEY = 'unrugd.pickedSources.v1';
+
+function loadPicked(): Set<string> {
+  try {
+    const raw = localStorage.getItem(PICKED_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw) as unknown;
+      if (Array.isArray(arr)) return new Set(arr.filter((k): k is string => typeof k === 'string'));
+    }
+  } catch {
+    /* storage unavailable / corrupt — fall through to the default */
+  }
+  return new Set(['bank']);
+}
+
+function savePicked(picked: Set<string>): void {
+  try {
+    localStorage.setItem(PICKED_STORAGE_KEY, JSON.stringify([...picked]));
+  } catch {
+    /* storage unavailable (private mode / quota) — picks just won't persist */
+  }
+}
+
 interface ApplicationState {
   pickedOptional: Set<string>;
   togglePicked: (key: string) => void;
@@ -49,7 +75,7 @@ interface ApplicationState {
 const ApplicationStateContext = createContext<ApplicationState | null>(null);
 
 export function ApplicationStateProvider({ children }: { children: ReactNode }) {
-  const [pickedOptional, setPickedState] = useState<Set<string>>(() => new Set(['bank']));
+  const [pickedOptional, setPickedState] = useState<Set<string>>(loadPicked);
   const [bankSessionId, setBankSessionId] = useState<string | null>(null);
   const [bankWitness, setBankWitness] = useState<TierWitness | null>(null);
   const [bankProof, setBankProof] = useState<CiphertextProof | null>(null);
@@ -60,11 +86,16 @@ export function ApplicationStateProvider({ children }: { children: ReactNode }) 
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
+      savePicked(next);
       return next;
     });
   }, []);
 
-  const setPicked = useCallback((keys: string[]) => setPickedState(new Set(keys)), []);
+  const setPicked = useCallback((keys: string[]) => {
+    const next = new Set(keys);
+    savePicked(next);
+    setPickedState(next);
+  }, []);
 
   const updateLoanDraft = useCallback(
     (patch: Partial<LoanDraft>) => setLoanDraft((prev) => ({ ...prev, ...patch })),

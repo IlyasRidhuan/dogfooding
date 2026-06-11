@@ -23,6 +23,7 @@ import { VaultContract } from './artifacts/Vault';
 import { ReputationContract } from './artifacts/Reputation';
 import { CreditAgencyContract } from './artifacts/CreditAgency';
 import { Fr } from '@aztec/aztec.js/fields';
+import { SetPublicAuthwitContractInteraction } from '@aztec/aztec.js/authorization';
 import { AZTEC_NODE_URL } from './config';
 import tierTree from './tierTree.json';
 
@@ -124,12 +125,17 @@ async function bootstrapAztec(): Promise<AztecEnv> {
 
   // 2) Fresh deploy.
   // USDT, initial supply minted to the lender so they can fund the vault.
+  // UNIT CONVENTION: the whole system uses WHOLE token units ($1 = 1 unit) — vault share math,
+  // loan amortisation, deposits and the UI all assume it, and nothing ever reads decimals() for
+  // arithmetic. So the supply is NOT scaled by 10^decimals (a 1e18-scaled mint shows up as a
+  // $1e24 balance and, if deposited, overflows the vault's u128 share math). decimals = 0 keeps
+  // the metadata honest about this.
   const { contract: token } = await TokenContract.deploy(
     wallet,
     'USD StableCoin',
     'USDT',
-    18,
-    1_000_000n * 10n ** 18n,
+    0,
+    1_000_000n,
     lender.address,
   ).send({ from });
 
@@ -137,11 +143,12 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   const { contract: vault } = await VaultContract.deploy(wallet, token.address, 1).send({ from });
 
   // Shares token, minted/burned by the vault; must be set on the vault before deposits.
+  // Same whole-unit convention as the asset token (the vault mints share counts, not 1e18-scaled).
   const { contract: shares } = await TokenContract.deployWithOpts(
     { method: 'constructor_with_minter', wallet },
     'UNRUGD Pool Shares',
     'unrugdLP',
-    18,
+    0,
     vault.address, // minter = vault
   ).send({ from });
   // Reputation contract: admin deploys, then sets the authorized-tier Merkle root (tier_100 /
@@ -169,6 +176,41 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   ).send({ from });
   await vault.methods.set_shares_token(shares.address).send({ from });
   await vault.methods.set_lending_contract(lending.address).send({ from });
+
+  // Bootstrap balances. Amounts are whole token units ($1 = 1 unit), matching the vault share math
+  // and draw_down (NOT 1e18-scaled — see DepositScreen). The initial supply sits with the lender, so
+  // fund the personas from there: borrower gets 100k spending money, admin gets 200k.
+  // The borrower's funds go to their PRIVATE balance: repay pulls the payment from the private
+  // balance (transfer_private_to_public), and loan disbursements only cover the principal — without
+  // private funds the interest portion eventually fails with "Balance too low".
+  await token.methods
+    .transfer_public_to_private(lender.address, borrower.address, 100_000n, 0)
+    .send({ from: lender.address });
+  await token.methods
+    .transfer_public_to_public(lender.address, admin.address, 200_000n, 0)
+    .send({ from: lender.address });
+
+  // Admin seeds the pool with 100k immediately so loans are fundable from the first session. Same
+  // authwit pattern as DepositScreen: transfer_public_to_public is #[authorize_once], so the vault
+  // (the caller) needs a public authwit from the admin for this exact pull, keyed by the same nonce.
+  const seedAmount = 100_000n;
+  const seedNonce = Fr.random();
+  const seedPull = token.methods.transfer_public_to_public(
+    admin.address,
+    vault.address,
+    seedAmount,
+    seedNonce,
+  );
+  const seedAuthwit = await SetPublicAuthwitContractInteraction.create(
+    wallet,
+    admin.address,
+    { caller: vault.address, action: seedPull },
+    true,
+  );
+  await seedAuthwit.send();
+  await vault.methods
+    .deposit_public_to_public(admin.address, admin.address, seedAmount, seedNonce)
+    .send({ from: admin.address });
 
   saveCachedAddresses({
     token: token.address.toString(),

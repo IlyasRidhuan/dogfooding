@@ -146,11 +146,17 @@ strikes: {
     /** get_reputation() */
     get_reputation: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** get_scores(owner: struct) */
+    get_scores: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** public_dispatch(selector: field) */
     public_dispatch: ((selector: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** record_attested_score(id: field, reputation_source_id: integer, score: integer) */
+    record_attested_score: ((id: FieldLike, reputation_source_id: (bigint | number), score: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** record_score(id: field, reputation_source_id: integer, score: integer) */
     record_score: ((id: FieldLike, reputation_source_id: (bigint | number), score: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

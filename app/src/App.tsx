@@ -13,6 +13,7 @@ import { P3LoanComplete } from './screens/P3LoanComplete';
 import { ReputationRoute } from './screens/ReputationRoute';
 import { LE1PoolDetail } from './screens/LE1PoolDetail';
 import { DepositScreen } from './screens/DepositScreen';
+import { WithdrawScreen } from './screens/WithdrawScreen';
 import { LenderOverviewScreen } from './screens/LenderOverviewScreen';
 
 export function App() {
@@ -40,6 +41,7 @@ export function App() {
       <Route path="/pool" element={<LenderOverviewScreen />} />
       <Route path="/pool/usdc" element={<LE1PoolDetail />} />
       <Route path="/pool/deposit" element={<DepositScreen />} />
+      <Route path="/pool/withdraw" element={<WithdrawScreen />} />
     </Routes>
   );
 }

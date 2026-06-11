@@ -6,6 +6,9 @@ export type { LoanStatus };
 
 export interface Loan {
   id: string;
+  // Canonical on-chain loan_id (0x hex) — what the contract's repay() takes. Optional so the seeded
+  // fixtures (which have no on-chain note) don't carry one.
+  loanIdHex?: string;
   label: string;
   principal: number;
   remaining: number;
@@ -27,10 +30,33 @@ export interface Loan {
   nextPaymentPrincipal?: number;
   nextPaymentInterest?: number;
   afterNextDueDate?: string;
+  // The MOST RECENT payment's split + scheduled date (payment number `paymentsMade`, 1-based; 0/''
+  // when no payments yet). Lets the receipt screen reconstruct the just-made payment from the
+  // post-tx note when it has no navigation state (refresh / deep link).
+  lastPaymentPrincipal?: number;
+  lastPaymentInterest?: number;
+  lastDueDate?: string;
   graceRemainingDays?: number;
   overdueAmount?: number;
   overdueMissedDate?: string;
   defaultedOn?: string;
+}
+
+/* Navigation state the pay screen hands to the receipt screen. By the time the receipt renders the
+ * repay tx has MINED, so a fresh loan read is post-payment (its next-payment fields describe the
+ * FOLLOWING payment) — these are the exact figures of the payment JUST MADE, plus the real tx hash
+ * from the proving flow. */
+export interface PaymentReceiptState {
+  amount: number;
+  principal: number;
+  interest: number;
+  /** Due date the payment covered (the pre-payment nextDueDate). */
+  dueDate: string;
+  /** Pre-payment loan principal — identifies the matching RepaymentReceipt after the final payment. */
+  loanPrincipal: number;
+  /** When the payment posted (ms epoch, captured as the proving flow completed). */
+  postedAtMs: number;
+  txHash?: string;
 }
 
 export interface Payment {
@@ -57,7 +83,6 @@ export interface Reputation {
   onTimeTotal: number;
   sourcesConnected: number;
   sourcesTotal: number;
-  walletAgeMonths: number;
 }
 
 export type ProofStatus = 'ready' | 'running' | 'upload' | 'waiting';

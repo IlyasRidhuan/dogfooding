@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Stat, Stepper } from '@/components';
 import { SOURCES } from '@/data/sources';
-import { creditLimitForScore, scoreFromWeights } from '@/data/creditScore';
+import { creditLimitForScore, scoreFromWeights, MAX_SCORE } from '@/data/creditScore';
+import { UNRUGD_RATE } from '@/data/quote';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
@@ -112,7 +113,7 @@ export function O4ScoreReveal() {
               ${limit.toLocaleString()}
             </div>
             <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 20 }}>
-              <Stat label="best rate" value="6.9%" />
+              <Stat label="flat rate" value={`${UNRUGD_RATE}%`} />
               <Stat label="max term" value="36 mo" />
               <Stat label="UNRUGD score" value={String(score)} />
             </div>
@@ -161,7 +162,8 @@ export function O4ScoreReveal() {
             </div>
             {remainingOptional > 0 && (
               <div style={{ marginTop: 14, fontFamily: F.text, fontSize: 12, color: T.stone, lineHeight: 1.5 }}>
-                Add {remainingOptional} more source{remainingOptional === 1 ? '' : 's'} to raise your limit toward $42k.
+                Add {remainingOptional} more source{remainingOptional === 1 ? '' : 's'} to raise your limit toward $
+                {creditLimitForScore(MAX_SCORE).toLocaleString()}.
               </div>
             )}
           </div>
