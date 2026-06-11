@@ -16,6 +16,8 @@ import {
   StepFooter,
 } from '@/components';
 import { PROOF_ROWS } from '@/data/fixtures';
+import { SOURCES } from '@/data/sources';
+import { scoreFromWeights } from '@/data/creditScore';
 import type { TierWitness } from '@/data/plaid';
 import { fetchCapturedWitness, type CaptureDisplay } from '@/data/captureWitness';
 import {
@@ -35,6 +37,11 @@ const SUBMIT_PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } a
 
 // Default tier intent on connect. The real limit/name come from the backend capture.
 const DEFAULT_TIER = 100;
+
+// Composite UNRUGD credit score: scales the contributing reputation-source weights into the FICO band.
+const MAX_WEIGHTS = SOURCES.reduce((sum, s) => sum + s.weight, 0);
+// Reputation source family the composite score is recorded under in the credit agency.
+const CREDIT_SCORE_SOURCE_ID = 0;
 
 // Supplies the tier + display fields the O3 UI needs (gate, threshold, info modal). The proving
 // inputs (hash/signature/contents/...) are unused: the credit proof comes from the backend capture
@@ -70,7 +77,16 @@ export function O3GenerateProofs() {
     setBankProof,
   } = useApplicationState();
 
-  const { reputation, accounts } = useAztec();
+  const { reputation, creditAgency, accounts } = useAztec();
+
+  // The composite credit score from the picked sources (FICO band). Recorded in the agency on
+  // "Continue" so the next screen's open_credit_line can verify it.
+  const score = useMemo(() => {
+    const contributingWeight = SOURCES.filter(
+      (s) => s.key === 'identity' || pickedOptional.has(s.key),
+    ).reduce((sum, s) => sum + s.weight, 0);
+    return scoreFromWeights(contributingWeight, MAX_WEIGHTS);
+  }, [pickedOptional]);
 
   // Drive the on-chain attestation submit through the loan/deposit proving UX.
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
@@ -206,55 +222,62 @@ export function O3GenerateProofs() {
     }
   };
 
-  // "Continue when ready": retrieve the stored bank proof from IndexedDB and submit it to the
-  // reputation contract's new_attestation (which runs the in-circuit recursive UltraHonk verify +
-  // tier-membership check), shown through the same ProvingModal as the other flows. Returns true if
-  // a submission was started.
-  const submitBankAttestation = async (): Promise<boolean> => {
-    const rec = await loadBankAttestation();
-    if (!rec) return false;
-    const tier = tierTree.tiers.find((t) => t.threshold === rec.tier);
-    if (!tier) throw new Error(`no tier-tree entry for tier ${rec.tier}`);
-
+  // "Continue when ready": this is where the composite credit score is REGISTERED with the credit
+  // agency — register(id) seeds the subject's strike accumulator to the point at infinity, and
+  // record_score stores the private CreditScoreNote — and, if a bank proof was generated, the
+  // reputation attestation is submitted (in-circuit recursive UltraHonk verify + tier membership).
+  // The next screen (O4) opens the credit line, which reads this now-settled state. On success the
+  // ProvingModal close advances to the result.
+  const handleContinue = async () => {
     const borrower = accounts.borrower;
+    const id = borrower.address;
+    const registerCall = creditAgency.methods.register(id);
+    const recordCall = creditAgency.methods.record_score(id, CREDIT_SCORE_SOURCE_ID, BigInt(score));
+    const ops = [
+      {
+        label: 'Register with credit agency',
+        visibility: 'private' as const, // seeds the public strike accumulator to the point at infinity
+        profile: () => registerCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
+        send: () => registerCall.send({ from: borrower.address }),
+      },
+      {
+        label: 'Record credit score',
+        visibility: 'private' as const, // inserts the private CreditScoreNote
+        profile: () => recordCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
+        send: () => recordCall.send({ from: borrower.address }),
+      },
+    ];
 
-    // No block-mining needed here: the deploy flow already mined blocks past the tier-root delay,
-    // so the root is effective for the private membership read and this tx lands in the next slot
-    // within the delay's inclusion window.
-    const call = reputation.methods.new_attestation(
-      Fr.fromHexString(rec.publicInputs[0]), // secret_reputation_id == public_inputs[0] (owner_id)
-      tierTree.sourceId, //                     reputation_source_id (u16)
-      rec.vkFields.map(Fr.fromHexString), //    vk (UltraHonkVerificationKey, 115 fields)
-      rec.proofFields.map(Fr.fromHexString), // proof (UltraHonkZKProof, 500 fields)
-      rec.publicInputs.map(Fr.fromHexString), // public_inputs ([Field; 3])
-      Fr.fromHexString(tier.vkHash), //         key_hash — the tier's committed VK hash
-      new Fr(BigInt(tier.leafIndex)), //        leaf_index
-      tier.siblingPath.map(Fr.fromHexString), // sibling_path ([Field; 8])
-    );
+    // If a bank proof was generated, also submit it to reputation.new_attestation. (No extra block
+    // mining needed: the deploy flow already advanced past the tier-root delay.)
+    if (bankProof) {
+      const rec = await loadBankAttestation();
+      const tier = rec ? tierTree.tiers.find((t) => t.threshold === rec.tier) : undefined;
+      if (rec && tier) {
+        const attCall = reputation.methods.new_attestation(
+          Fr.fromHexString(rec.publicInputs[0]), // secret_reputation_id == public_inputs[0]
+          tierTree.sourceId, //                     reputation_source_id (u16)
+          rec.vkFields.map(Fr.fromHexString), //    vk (115 fields)
+          rec.proofFields.map(Fr.fromHexString), // proof (500 fields)
+          rec.publicInputs.map(Fr.fromHexString), // public_inputs ([Field; 3])
+          Fr.fromHexString(tier.vkHash), //         key_hash
+          new Fr(BigInt(tier.leafIndex)), //        leaf_index
+          tier.siblingPath.map(Fr.fromHexString), // sibling_path ([Field; 8])
+        );
+        ops.push({
+          label: 'Reputation · verify attestation',
+          visibility: 'private' as const,
+          profile: () => attCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
+          send: () => attCall.send({ from: borrower.address }),
+        });
+      }
+    }
 
     submittingRef.current = true;
-    await runProving('Submitting bank attestation', [
-      {
-        label: 'Reputation · verify attestation',
-        visibility: 'private', // private call: recursive verify + tier membership, emits a nullifier + note
-        profile: () => call.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
-        send: () => call.send({ from: borrower.address }),
-      },
-    ]);
-    return true;
-  };
-
-  const handleContinue = async () => {
-    // No bank proof generated -> proceed straight to the result.
-    if (!bankProof) {
-      nav('/apply/result');
-      return;
-    }
     try {
-      const submitted = await submitBankAttestation();
-      if (!submitted) nav('/apply/result');
+      await runProving('Finalising your reputation', ops);
     } catch {
-      // surfaced in the modal; stay on the page (submittingRef stays set; only nav on 'done')
+      // surfaced in the modal; stay on the page (only nav on 'done')
     }
   };
 

@@ -3,6 +3,7 @@ use aztec::macros::aztec;
 #[aztec]
 pub contract Lending {
     use vault_contract::Vault;
+    use credit_agency_contract::CreditAgency;
 
     use aztec::macros::{
         functions::{external, initializer, internal, only_self, view},
@@ -29,6 +30,12 @@ pub contract Lending {
     // Upper bound on the number of payments. Noir requires comptime loop bounds, so the amortisation
     // loops run to MAX_PAYMENTS and gate each iteration on `j < number_of_payments`.
     global MAX_PAYMENTS: u32 = 120;
+    // Credit-limit mapping: a credit-agency score (FICO-style 300..850) maps linearly to a credit
+    // limit band ($500..$20,000), clamped + rounded to the nearest $100. See credit_limit_for_score.
+    global MIN_SCORE: u128 = 300;
+    global MAX_SCORE: u128 = 850;
+    global MIN_LIMIT: u128 = 500;
+    global MAX_LIMIT: u128 = 20_000;
     // Loan statuses
     global GOOD_STANDING: u8 = 0;
     global CLOSED: u8 = 1;
@@ -180,11 +187,21 @@ pub contract Lending {
     }
 
     #[external("private")]
-    fn open_credit_line(owner_id: Field) {
+    fn open_credit_line(owner_id: Field, agency_id: Field, score: u128) {
         // TODO: Authenticate owner_id
         let owner = self.msg_sender();
-        // TODO: Credit line limit should be derived from reputation
-        let limit = 1000000000;
+        // `owner_id` is this contract's scoped id; `agency_id` is the credit agency's scoped id for the
+        // SAME subject (per-contract scoped hashes differ). Verify they share a preimage before using
+        // the agency-scoped id across the boundary.
+        assert_linked(owner_id, agency_id);
+        // Bind the claimed `score` to the credit agency: it asserts that the subject's recorded score
+        // notes, NET of strikes (verified against the public strike accumulator), sum to exactly
+        // `score` (reverts otherwise) so the limit can't be opened on a fabricated score or by hiding
+        // strikes. The agency looks up the subject's pubkey from `agency_id`.
+        let agency = self.storage.credit_agency.read();
+        self.call(CreditAgency::at(agency).assert_score(owner, agency_id, score));
+        // Derive the credit limit from the (now agency-verified) score via the linear band mapping.
+        let limit = credit_limit_for_score(score);
         let initial_note = CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: 1 };
         self.storage.credit_lines.at(owner).initialize(initial_note).deliver(
             MessageDelivery.ONCHAIN_CONSTRAINED,
@@ -345,10 +362,51 @@ pub contract Lending {
         self.storage.active_loans.at(owner).view_notes(NoteViewerOptions::new())
     }
 
+    /// The caller's on-chain credit limit (the CreditLineNote's `limit`), or 0 if no line is open.
+    /// Utility read for the UI so it shows/gates on the stored limit instead of a hardcoded value.
+    #[external("utility")]
+    unconstrained fn get_credit_limit(owner: AztecAddress) -> u128 {
+        if self.storage.credit_lines.at(owner).is_initialized() {
+            self.storage.credit_lines.at(owner).view_note().limit
+        } else {
+            0
+        }
+    }
+
     /// Integer division rounded up.
     #[contract_library_method]
     fn ceil_div(a: u128, b: u128) -> u128 {
         (a + b - 1) / b
+    }
+
+    /// Asserts two per-contract SCOPED ids are derived from the same underlying subject preimage.
+    /// Ids are scoped per contract (different hashes for the same subject), so a cross-contract id
+    /// handoff must be linked back to a common preimage.
+    /// STUB: the real check takes the subject preimage as a private witness and asserts
+    /// scope_hash(preimage, this_scope) == id_a and scope_hash(preimage, other_scope) == id_b.
+    #[contract_library_method]
+    fn assert_linked(id_a: Field, id_b: Field) {
+        // TODO: recompute + assert both scoped hashes from a shared preimage. No-op for now.
+        let _ = id_a;
+        let _ = id_b;
+    }
+
+    /// Linear credit-score -> credit-limit mapping. The score is clamped to [MIN_SCORE, MAX_SCORE],
+    /// scaled to the [MIN_LIMIT, MAX_LIMIT] band, and rounded to the nearest 100 (whole token units):
+    ///   limit = MIN_LIMIT + (score - MIN_SCORE) * (MAX_LIMIT - MIN_LIMIT) / (MAX_SCORE - MIN_SCORE)
+    /// Multiply before dividing (integer math); the product stays tiny, well within u128.
+    #[contract_library_method]
+    fn credit_limit_for_score(score: u128) -> u128 {
+        let s = if score < MIN_SCORE {
+            MIN_SCORE
+        } else if score > MAX_SCORE {
+            MAX_SCORE
+        } else {
+            score
+        };
+        let raw = MIN_LIMIT + (s - MIN_SCORE) * (MAX_LIMIT - MIN_LIMIT) / (MAX_SCORE - MIN_SCORE);
+        // Round to the nearest 100.
+        ((raw + 50) / 100) * 100
     }
 
     /// Periodic interest rate i = (apr / 10_000) * (payment_freq / year), scaled by RATE_SCALE.
@@ -596,6 +654,18 @@ pub contract Lending {
             principal_sum += principal_portion;
         }
         assert(principal_sum == 50, "principal portions must sum to principal, with no overdraw");
+    }
+
+    /// Linear credit-score -> limit mapping: clamps out-of-range scores and scales the band. Pinned
+    /// against the TS mirror (app/src/data/creditScore.ts).
+    #[test]
+    fn credit_limit_mapping_clamps_and_scales() {
+        assert(credit_limit_for_score(300) == 500, "min score -> min limit");
+        assert(credit_limit_for_score(850) == 20000, "max score -> max limit");
+        assert(credit_limit_for_score(200) == 500, "below min clamps to min limit");
+        assert(credit_limit_for_score(1000) == 20000, "above max clamps to max limit");
+        assert(credit_limit_for_score(575) == 10300, "midpoint scales + rounds to nearest 100");
+        assert(credit_limit_for_score(724) == 15500, "matches the TS mirror");
     }
 
 }

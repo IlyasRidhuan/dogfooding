@@ -134,6 +134,9 @@ credit_agency: {
     /** get_credit_agency() */
     get_credit_agency: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** get_credit_limit(owner: struct) */
+    get_credit_limit: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** mark_default(loan_id: field) */
     mark_default: ((loan_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
@@ -143,8 +146,8 @@ credit_agency: {
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** open_credit_line(owner_id: field) */
-    open_credit_line: ((owner_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** open_credit_line(owner_id: field, agency_id: field, score: integer) */
+    open_credit_line: ((owner_id: FieldLike, agency_id: FieldLike, score: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** public_dispatch(selector: field) */
     public_dispatch: ((selector: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

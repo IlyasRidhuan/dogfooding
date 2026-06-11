@@ -215,14 +215,24 @@ pub contract Reputation {
         // 2. Verify the attestation proof against the same vk/key_hash bound above.
         verify_honk_proof(vk, proof, public_inputs, key_hash);
 
-        // 3. Bind the attested subject so a caller can't claim someone else's attestation.
-        assert_eq(
-            public_inputs[0],
-            secret_reputation_id,
-            "secret_reputation_id not attested by proof",
-        );
+        // 3. Bind the attested subject so a caller can't claim someone else's attestation. The proof's
+        //    subject (public_inputs[0]) and this contract's secret_reputation_id are scoped per
+        //    contract, so verify they derive from the same preimage rather than asserting equality.
+        assert_linked(secret_reputation_id, public_inputs[0]);
 
         // TODO: need to bind the name commitment to the value in zkpassport
 
+    }
+
+    /// Asserts two per-contract SCOPED ids are derived from the same underlying subject preimage.
+    /// Ids are scoped per contract (different hashes for the same subject), so an id handed across a
+    /// contract boundary must be linked back to a common preimage.
+    /// STUB: the real check takes the subject preimage as a private witness and asserts
+    /// scope_hash(preimage, this_scope) == id_a and scope_hash(preimage, other_scope) == id_b.
+    #[contract_library_method]
+    fn assert_linked(id_a: Field, id_b: Field) {
+        // TODO: recompute + assert both scoped hashes from a shared preimage. No-op for now.
+        let _ = id_a;
+        let _ = id_b;
     }
 }

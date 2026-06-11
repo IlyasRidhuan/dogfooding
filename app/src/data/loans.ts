@@ -134,6 +134,14 @@ export async function fetchActiveLoans(lending: LendingContract, owner: AztecAdd
   return (await fetchLoanNotes(lending, owner)).map(toLoan);
 }
 
+// The borrower's on-chain credit limit (CreditLineNote.limit, whole token units); 0 if no line open.
+// This is the authoritative limit the contract enforces — UI should gate on it, not a hardcoded value.
+export async function fetchCreditLimit(lending: LendingContract, owner: AztecAddress): Promise<number> {
+  const sim = await lending.methods.get_credit_limit(owner).simulate({ from: owner });
+  const result = (sim as { result?: unknown }).result ?? sim;
+  return Number(toBig(result));
+}
+
 // A single active loan by its UI id (e.g. "L-AB12CD"), or null if the borrower has no such loan.
 export async function fetchLoanById(
   lending: LendingContract,

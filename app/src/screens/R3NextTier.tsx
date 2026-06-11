@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
 import { T, F } from '@/tokens';
 import { SectionOpener, Solid } from '@/components';
 import { REPUTATION } from '@/data/fixtures';
+import { fetchCreditLimit } from '@/data/loans';
+import { useAztec } from '@/aztec/AztecProvider';
 
 const VIZ_W = 460;
 const VIZ_H = 560;
@@ -11,8 +14,28 @@ const SCORE_MAX = 850;
 /* R3 · Next tier — what you unlock at the next reputation score. */
 export function R3NextTier() {
   const r = REPUTATION;
+  const { accounts, lending } = useAztec();
+
+  // "Today's limit" is the borrower's on-chain credit limit (CreditLineNote.limit), not a fixture.
+  // Falls back to the fixture value until it loads (or if no credit line is open yet).
+  const [onChainLimit, setOnChainLimit] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchCreditLimit(lending, accounts.borrower.address)
+      .then((lim) => {
+        if (!cancelled && lim > 0) setOnChainLimit(lim);
+      })
+      .catch(() => {
+        /* keep the fixture fallback */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts]);
+  const currentLimit = onChainLimit ?? r.currentLimit;
+
   const pointsToGo = Math.max(0, r.nextTierThreshold - r.score);
-  const limitDelta = r.nextTierLimit - r.currentLimit;
+  const limitDelta = r.nextTierLimit - currentLimit;
   const rateDelta = r.currentBestRate - r.nextTierRate;
 
   const pctNow = clamp01((r.score - SCORE_MIN) / (SCORE_MAX - SCORE_MIN));
@@ -189,7 +212,7 @@ export function R3NextTier() {
               lineHeight: 1,
             }}
           >
-            ${r.currentLimit.toLocaleString()}
+            ${currentLimit.toLocaleString()}
           </span>
           <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, letterSpacing: '0.04em' }}>
             best rate {r.currentBestRate}%

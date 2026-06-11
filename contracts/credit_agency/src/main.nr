@@ -11,9 +11,8 @@ pub contract CreditAgency {
     use aztec::messages::message_delivery::MessageDelivery;
     use aztec::protocol::{
         address::AztecAddress,
-        hash::poseidon2_hash_with_separator,
         point::Point,
-        traits::{Deserialize, Packable, Serialize},
+        traits::{Deserialize, Packable, Serialize, ToField},
     };
     use aztec::state_vars::{Map, Owned, PrivateSet, PublicImmutable, PublicMutable};
 
@@ -23,13 +22,11 @@ pub contract CreditAgency {
         note_interface::NoteProperties,
     };
     use aztec::utils::comparison::Comparator;
-    use std::embedded_curve_ops::{EmbeddedCurvePoint, EmbeddedCurveScalar, multi_scalar_mul};
+    use std::embedded_curve_ops::EmbeddedCurvePoint;
+    use std::hash::pedersen_commitment;
 
-    global DOM_SEP_KEY_HASH: Field = 42;
-
-    /// A fully private creditworthiness score, held by the credit agency
-    /// Bound to a (secret) subject + reputation source, so a holder keeps one live
-    /// score per source and it never has to be revealed publicly.
+    /// A fully private creditworthiness score, held by the credit agency. Bound to a (secret) subject
+    /// id + reputation source, so a holder keeps one live score per source and never reveals it.
     #[derive(Deserialize, Eq, Packable, Serialize)]
     #[note]
     pub struct CreditScoreNote {
@@ -43,21 +40,22 @@ pub contract CreditAgency {
 
     #[storage]
     struct Storage<Context> {
-        // The reputation contract this agency reports into. Set once at deploy
+        // The reputation contract this agency reports into. Set once at deploy.
         reputation: PublicImmutable<AztecAddress, Context>,
         // Admin: manages the striker allow-list.
         admin: PublicImmutable<AztecAddress, Context>,
-        // H(public-key point) -> Pedersen commitment point (the running strike
-        // accumulator). Map keys must be Field-like, so we key by the hash of the public-key point;
-        // `pub_keys` below recovers the point itself.
+        // subject (agency-scoped) id -> running Pedersen strike-commitment accumulator point. Seeded
+        // to the point at infinity by `register`; each strike adds pedersen_commitment([value,
+        // randomness]) (fixed NUMS generators -> binding, so strikes can't be hidden).
         strikes_accumulator: Map<Field, PublicMutable<Point, Context>, Context>,
-        // H(public-key point) -> the public-key point itself.
-        pub_keys: Map<Field, PublicMutable<Point, Context>, Context>,
-        // Addresses permitted to file strikes_accumulator.
+        // subject id -> registered marker. Set once (prevents re-registration resetting the
+        // accumulator and thereby wiping strikes).
+        registered: Map<Field, PublicImmutable<bool, Context>, Context>,
+        // Addresses permitted to file strikes.
         valid_strikers: Map<AztecAddress, PublicMutable<bool, Context>, Context>,
-        // Fully private creditworthiness scores note per (identity, reputation source).
+        // Fully private creditworthiness score notes (one per identity, reputation source).
         scores: Owned<PrivateSet<CreditScoreNote, Context>, Context>,
-        // Fully private strikes_accumulator against creditworthiness (notes are completed in public)
+        // Fully private strike notes (completed in public).
         strikes: Owned<PrivateSet<StrikeNote, Context>, Context>,
     }
 
@@ -87,33 +85,27 @@ pub contract CreditAgency {
         self.storage.admin.read()
     }
 
-    /// The strike-accumulator commitment point for a registered public key (by its hash).
+    /// The strike-accumulator commitment point for a subject (by id).
     #[external("public")]
     #[view]
-    fn get_commitment(pub_key_hash: Field) -> Point {
-        self.storage.strikes_accumulator.at(pub_key_hash).read()
+    fn get_commitment(id: Field) -> Point {
+        self.storage.strikes_accumulator.at(id).read()
     }
 
+    /// Asserts a recomputed strike commitment matches a subject's public accumulator. Called
+    /// (statically) from the private score checks, which recompute the commitment from the holder's
+    /// strike notes; equality proves none were hidden.
     #[external("public")]
     #[view]
-    fn assert_commitment_match(pub_key_hash: Field, commitment: EmbeddedCurvePoint) {
-        assert_eq(
-            commitment,
-            self.storage.strikes_accumulator.at(pub_key_hash).read().to_embedded(),
-        );
-    }
-    /// The registered public-key point for a hash key.
-    #[external("public")]
-    #[view]
-    fn get_pub_key(pub_key_hash: Field) -> Point {
-        self.storage.pub_keys.at(pub_key_hash).read()
+    fn assert_commitment_match(id: Field, commitment: EmbeddedCurvePoint) {
+        assert_eq(commitment, self.storage.strikes_accumulator.at(id).read().to_embedded());
     }
 
     // -------------------------------------------------------------------------------------------
     // Admin
     // -------------------------------------------------------------------------------------------
 
-    /// Allow or disallow an address from filing strikes_accumulator.
+    /// Allow or disallow an address from filing strikes.
     #[external("public")]
     fn set_striker(striker: AztecAddress, allowed: bool) {
         assert(self.msg_sender() == self.storage.admin.read(), "only admin");
@@ -124,100 +116,141 @@ pub contract CreditAgency {
     // Registration
     // -------------------------------------------------------------------------------------------
 
-    /// Register a public key so strikes_accumulator can accumulate against it. Private entry point; the public
-    /// state writes are enqueued.
+    /// Register a subject so strikes can accumulate against it: seeds the accumulator to the point at
+    /// infinity (the empty Pedersen commitment). Set once per id. Private entry; the public state
+    /// write is enqueued.
     #[external("private")]
-    fn register(pub_key: Point) {
-        let key = hash_point(pub_key.to_embedded());
-        self.enqueue_self._register(key, pub_key);
+    fn register(owner_id: Field) {
+        self.enqueue_self._register(owner_id);
     }
 
     #[external("public")]
     #[only_self]
-    fn _register(key: Field, pub_key: Point) {
-        assert(point_is_unset(self.storage.pub_keys.at(key).read()), "already registered");
-        self.storage.pub_keys.at(key).write(pub_key);
-        // Empty strike accumulator = the point at infinity.
-        self.storage.strikes_accumulator.at(key).write(Point::point_at_infinity());
+    fn _register(owner_id: Field) {
+        // PublicImmutable.initialize reverts if already registered, so the accumulator can't be reset
+        // (which would wipe strikes).
+        self.storage.registered.at(owner_id).initialize(true);
+        self.storage.strikes_accumulator.at(owner_id).write(Point::point_at_infinity());
     }
 
     // -------------------------------------------------------------------------------------------
-    // strikes_accumulator
+    // Strikes
     // -------------------------------------------------------------------------------------------
 
-    /// File a strike against a registered public key by adding a Pedersen commitment point to its
-    /// accumulator. Restricted to allow-listed strikers.
-    ///
+    /// File a strike against a registered subject by adding a Pedersen commitment to its accumulator.
+    /// Restricted to allow-listed strikers. (The subject must be registered first, else the
+    /// accumulator is uninitialised and the point addition fails.)
     #[external("public")]
-    fn strike(pub_key_hash: Field, strike_value: u128, randomness: Field) {
+    fn strike(id: Field, strike_value: u128, randomness: Field) {
         assert(self.storage.valid_strikers.at(self.msg_sender()).read(), "not a valid striker");
-        assert(
-            !point_is_unset(self.storage.pub_keys.at(pub_key_hash).read()),
-            "unknown public key",
-        );
-
-        let current = self.storage.strikes_accumulator.at(pub_key_hash).read();
-        let pub_key = self.storage.pub_keys.at(pub_key_hash).read();
-        // Accumulate by elliptic-curve point addition.
-        let commitment = multi_scalar_mul(
-            [EmbeddedCurvePoint::generator(), pub_key.to_embedded()],
-            [
-                EmbeddedCurveScalar::from_field(randomness),
-                EmbeddedCurveScalar { lo: strike_value as Field, hi: 0 },
-            ],
-        );
+        let current = self.storage.strikes_accumulator.at(id).read();
+        // pedersen_commitment uses fixed, independent NUMS generators, so the accumulator binds the
+        // strike total (no equivocation by the subject). Homomorphic: the sum of per-strike
+        // commitments equals pedersen_commitment([sum value, sum randomness]).
+        let commitment = pedersen_commitment([strike_value as Field, randomness]);
         let updated = current.to_embedded() + commitment;
-        self.storage.strikes_accumulator.at(pub_key_hash).write(Point::from(updated));
+        self.storage.strikes_accumulator.at(id).write(Point::from(updated));
     }
 
     // -------------------------------------------------------------------------------------------
     // CreditScores
     // -------------------------------------------------------------------------------------------
 
-    // What to do about all of these bounded vec calls to notes and nullifiers?
+    /// Assert the subject's net credit score (positive scores minus strikes) is at least `threshold`.
     #[external("private")]
-    fn assert_credit_threshold(id: Field, threshold: Field, public_key: EmbeddedCurvePoint) {
+    fn assert_credit_threshold(id: Field, threshold: u128) {
         let owner = self.msg_sender();
-        // Think of what to do since this is bounded
-        let options = NoteGetterOptions::new()
+
+        // Positive credit-score notes for this subject.
+        let score_opts = NoteGetterOptions::new()
             .select(CreditScoreNote::properties().id, Comparator.EQ, id)
             .set_limit(MAX_NOTES_PER_PAGE);
-        let notes = self.storage.scores.at(owner).get_notes(options);
-        let mut positive_total = 0;
+        let score_notes = self.storage.scores.at(owner).get_notes(score_opts);
+        let mut positive_total: u128 = 0;
         for i in 0..MAX_NOTES_PER_PAGE {
-            if i < notes.len() {
-                positive_total += notes.get(i).note.score;
+            if i < score_notes.len() {
+                positive_total += score_notes.get(i).note.score;
             }
         }
 
+        // Strike notes; recompute their Pedersen commitment and verify it equals the public
+        // accumulator so a holder can't understate strikes by omitting notes.
         let partial_commitment = compute_partial_commitment(id);
-        let options = NoteGetterOptions::new()
+        let strike_opts = NoteGetterOptions::new()
             .select(StrikeNote::properties().partial_commitment, Comparator.EQ, partial_commitment)
             .set_limit(MAX_NOTES_PER_PAGE);
-        let strike_notes = self.storage.strikes.at(owner).get_notes(options);
-        let mut strike_total = 0;
-        let mut strike_randomness = 0;
+        let strike_notes = self.storage.strikes.at(owner).get_notes(strike_opts);
+        let mut strike_total: u128 = 0;
+        let mut strike_randomness: Field = 0;
         for i in 0..MAX_NOTES_PER_PAGE {
             if i < strike_notes.len() {
                 strike_total += strike_notes.get(i).note.value;
                 strike_randomness += strike_notes.get(i).note.randomness;
             }
         }
-        // Prove correct decryption by re-encrypting and checking ive used the right public inputs
-        let recomputed_pedersen = multi_scalar_mul(
-            [EmbeddedCurvePoint::generator(), public_key],
-            [
-                EmbeddedCurveScalar::from_field(strike_randomness),
-                EmbeddedCurveScalar { lo: strike_total as Field, hi: 0 },
-            ],
+        self.enqueue_self_static.assert_commitment_match(
+            id,
+            pedersen_commitment([strike_total as Field, strike_randomness]),
         );
 
-        let pub_key_hash = hash_point(public_key);
-        self.enqueue_self_static.assert_commitment_match(pub_key_hash, recomputed_pedersen);
+        let net = if positive_total >= strike_total {
+            positive_total - strike_total
+        } else {
+            0
+        };
+        assert(net >= threshold, "net credit score below threshold");
     }
 
-    /// Record a private creditworthiness score for the caller, bound to (id,
-    /// reputation_source_id).
+    /// Assert the subject's net credit score equals `score`. Keyed by the passed `owner` (NOT
+    /// msg_sender) so another contract (e.g. the lending pool's open_credit_line) can bind a claimed
+    /// score to the agency's record; the notes stay private (only the owner's PXE supplies them).
+    #[external("private")]
+    fn assert_score(owner: AztecAddress, id: Field, score: u128) {
+        // `id` is this agency's scoped id for the subject; verify it links to the owner's canonical
+        // handle (stubbed) before reading the subject's notes.
+        assert_linked(id, owner.to_field());
+
+        // Positive credit-score notes for this subject.
+        let score_opts = NoteGetterOptions::new()
+            .select(CreditScoreNote::properties().id, Comparator.EQ, id)
+            .set_limit(MAX_NOTES_PER_PAGE);
+        let score_notes = self.storage.scores.at(owner).get_notes(score_opts);
+        let mut positive_total: u128 = 0;
+        for i in 0..MAX_NOTES_PER_PAGE {
+            if i < score_notes.len() {
+                positive_total += score_notes.get(i).note.score;
+            }
+        }
+
+        // Strike notes; recompute their Pedersen commitment and verify it equals the public
+        // accumulator so a holder can't understate strikes by omitting notes.
+        let partial_commitment = compute_partial_commitment(id);
+        let strike_opts = NoteGetterOptions::new()
+            .select(StrikeNote::properties().partial_commitment, Comparator.EQ, partial_commitment)
+            .set_limit(MAX_NOTES_PER_PAGE);
+        let strike_notes = self.storage.strikes.at(owner).get_notes(strike_opts);
+        let mut strike_total: u128 = 0;
+        let mut strike_randomness: Field = 0;
+        for i in 0..MAX_NOTES_PER_PAGE {
+            if i < strike_notes.len() {
+                strike_total += strike_notes.get(i).note.value;
+                strike_randomness += strike_notes.get(i).note.randomness;
+            }
+        }
+        self.enqueue_self_static.assert_commitment_match(
+            id,
+            pedersen_commitment([strike_total as Field, strike_randomness]),
+        );
+
+        let net = if positive_total >= strike_total {
+            positive_total - strike_total
+        } else {
+            0
+        };
+        assert(net == score, "net score (after strikes) does not match credit-agency record");
+    }
+
+    /// Record a private creditworthiness score for the caller, bound to (id, reputation_source_id).
     #[external("private")]
     fn record_score(id: Field, reputation_source_id: u16, score: u128) {
         let owner = self.msg_sender();
@@ -232,15 +265,16 @@ pub contract CreditAgency {
     // -------------------------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------------------------
-    #[contract_library_method]
-    fn hash_point(key: EmbeddedCurvePoint) -> Field {
-        poseidon2_hash_with_separator([key.x, key.y], DOM_SEP_KEY_HASH)
-    }
 
-    // True for the point at infinity and the all-zero default a never-written PublicMutable<Point>
-    // slot reads back as (i.e. "no public key registered here").
+    /// Asserts two per-contract SCOPED ids are derived from the same underlying subject preimage.
+    /// Ids are scoped per contract (different hashes for the same subject), so an id handed across a
+    /// contract boundary must be linked back to a common preimage.
+    /// STUB: the real check takes the subject preimage as a private witness and asserts
+    /// scope_hash(preimage, this_scope) == id_a and scope_hash(preimage, other_scope) == id_b.
     #[contract_library_method]
-    fn point_is_unset(p: Point) -> bool {
-        p.is_infinite | ((p.x == 0) & (p.y == 0))
+    fn assert_linked(id_a: Field, id_b: Field) {
+        // TODO: recompute + assert both scoped hashes from a shared preimage. No-op for now.
+        let _ = id_a;
+        let _ = id_b;
     }
 }

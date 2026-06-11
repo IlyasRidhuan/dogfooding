@@ -3,13 +3,16 @@ import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Stat, Stepper } from '@/components';
 import { SOURCES } from '@/data/sources';
+import { creditLimitForScore, scoreFromWeights } from '@/data/creditScore';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 
 const PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
 
-const PT_VALUE = 233;
+// Max attainable source weight (all sources connected) — the score scales contributing weight into
+// the FICO band against this ceiling.
+const MAX_WEIGHTS = SOURCES.reduce((sum, s) => sum + s.weight, 0);
 
 export function O4ScoreReveal() {
   const nav = useNavigate();
@@ -23,10 +26,13 @@ export function O4ScoreReveal() {
     return SOURCES.filter((s) => keep.has(s.key));
   }, [pickedOptional]);
 
-  const limit = useMemo(
-    () => contributing.reduce((sum, s) => sum + s.weight, 0) * PT_VALUE,
+  // Credit score from the contributing sources (FICO-style band), then the credit limit derived from
+  // it by the SAME mapping the lending contract uses — so the displayed limit equals the on-chain one.
+  const score = useMemo(
+    () => scoreFromWeights(contributing.reduce((sum, s) => sum + s.weight, 0), MAX_WEIGHTS),
     [contributing]
   );
+  const limit = useMemo(() => creditLimitForScore(score), [score]);
 
   const remainingOptional = SOURCES.filter(
     (s) => s.key !== 'identity' && !pickedOptional.has(s.key)
@@ -34,15 +40,19 @@ export function O4ScoreReveal() {
 
   const openCreditLine = async () => {
     const borrower = accounts.borrower;
-    // We use the address as the ID for now, but it needs to be a zk-passport/reputation thing.
-    const call = lending.methods.open_credit_line(borrower.address);
+    // The subject was already registered + its score recorded in the agency on the previous step
+    // (O3). Opening the line calls back into the agency to verify the score (net of strikes) before
+    // minting the limit. Same id for both scopes (scoped hashing isn't implemented yet -> assert_linked
+    // is a stub).
+    const id = borrower.address;
+    const openCall = lending.methods.open_credit_line(id, id, BigInt(score));
     try {
       await runProving('Open credit line', [
         {
           label: 'Open credit line',
-          visibility: 'private', // mutates a private CreditLineNote
-          profile: () => call.profile({ ...PROFILE_OPTS, from: borrower.address }),
-          send: () => call.send({ from: borrower.address }),
+          visibility: 'private', // mutates a private CreditLineNote; verifies the score via the agency
+          profile: () => openCall.profile({ ...PROFILE_OPTS, from: borrower.address }),
+          send: () => openCall.send({ from: borrower.address }),
         },
       ]);
     } catch {
@@ -104,7 +114,7 @@ export function O4ScoreReveal() {
             <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 20 }}>
               <Stat label="best rate" value="6.9%" />
               <Stat label="max term" value="36 mo" />
-              <Stat label="UNRUGD score" value="724" />
+              <Stat label="UNRUGD score" value={String(score)} />
             </div>
             <div style={{ marginTop: 26, display: 'flex', gap: 10 }}>
               <PrimaryBtn onClick={openCreditLine}>Open Credit Line</PrimaryBtn>

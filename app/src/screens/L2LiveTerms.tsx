@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, GhostBtn, PrimaryBtn, Solid } from '@/components';
@@ -9,9 +9,11 @@ import {
   type Cadence,
 } from '@/state/ApplicationState';
 import { calcQuote, isTermCadenceValid, periodsFor, MAX_PAYMENTS } from '@/data/quote';
+import { fetchCreditLimit } from '@/data/loans';
+import { MAX_LIMIT } from '@/data/creditScore';
+import { useAztec } from '@/aztec/AztecProvider';
 
 const AMOUNT_MIN = 50;
-const AMOUNT_MAX = 24_800;
 
 const fmtCurrency = (n: number, digits = 2) =>
   n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -20,16 +22,41 @@ export function L2LiveTerms() {
   const nav = useNavigate();
   const { loanDraft, updateLoanDraft } = useApplicationState();
   const { amount, termMonths, cadence } = loanDraft;
+  const { accounts, lending } = useAztec();
+
+  // The borrow ceiling is the borrower's CURRENT on-chain credit limit (CreditLineNote.limit), read
+  // from the lending contract once on mount. The protocol MAX limit (the most any line can grow to at
+  // top reputation) is the contract's MAX_LIMIT. Both are shown during the application below.
+  const [creditLimit, setCreditLimit] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchCreditLimit(lending, accounts.borrower.address)
+      .then((lim) => {
+        if (cancelled || lim <= AMOUNT_MIN) return;
+        setCreditLimit(lim);
+        // If the saved draft amount is above the real ceiling, pull it back down to the limit.
+        if (amount > lim) updateLoanDraft({ amount: Math.round(lim / 50) * 50 });
+      })
+      .catch(() => {
+        /* keep the fallback max */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts]);
+  // Current limit = the borrower's line (slider ceiling); falls back to the protocol max until loaded.
+  const currentLimit = creditLimit ?? MAX_LIMIT;
+  const amountMax = currentLimit;
 
   const trackRef = useRef<HTMLDivElement>(null);
-  const sliderPct = clamp01((amount - AMOUNT_MIN) / (AMOUNT_MAX - AMOUNT_MIN));
+  const sliderPct = clamp01((amount - AMOUNT_MIN) / (amountMax - AMOUNT_MIN));
 
   const setAmountFromClientX = (clientX: number) => {
     const el = trackRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const pct = clamp01((clientX - rect.left) / rect.width);
-    const raw = AMOUNT_MIN + pct * (AMOUNT_MAX - AMOUNT_MIN);
+    const raw = AMOUNT_MIN + pct * (amountMax - AMOUNT_MIN);
     updateLoanDraft({ amount: Math.round(raw / 50) * 50 });
   };
 
@@ -89,6 +116,17 @@ export function L2LiveTerms() {
             <div style={leftColStyle}>
               <div style={fieldLabelStyle}>Amount</div>
               <div style={bigValueStyle}>${amount.toLocaleString()}</div>
+              <div
+                style={{
+                  fontFamily: F.mono,
+                  fontSize: 10,
+                  color: T.stone,
+                  marginTop: 6,
+                  letterSpacing: '0.04em',
+                }}
+              >
+                your limit ${currentLimit.toLocaleString()} · max ${MAX_LIMIT.toLocaleString()}
+              </div>
             </div>
             <div style={{ flex: 1, marginLeft: 44 }}>
               <div
@@ -147,7 +185,7 @@ export function L2LiveTerms() {
                     color: T.stone,
                   }}
                 >
-                  ${AMOUNT_MAX.toLocaleString()} max
+                  ${amountMax.toLocaleString()} max
                 </div>
               </div>
             </div>
