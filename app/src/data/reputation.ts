@@ -110,11 +110,43 @@ export function receiptPaymentCount(r: RawReceipt): number {
   );
 }
 
+export interface RawStrike {
+  /** H(subject id) the strike was completed under. */
+  partialCommitment: string;
+  value: number;
+}
+
+/** The borrower's strike notes (completed by the lending contract on default), via the agency's
+ *  get_strikes utility. */
+export async function fetchStrikes(
+  creditAgency: CreditAgencyContract,
+  owner: AztecAddress,
+): Promise<RawStrike[]> {
+  const sim = await creditAgency.methods.get_strikes(owner).simulate({ from: owner });
+  const result = (sim as { result?: unknown }).result ?? sim;
+  const bv = result as { storage?: unknown[]; len?: unknown };
+  const items: unknown[] = Array.isArray(result) ? result : (bv.storage ?? []);
+  const len = bv.len !== undefined ? Number(toBig(bv.len)) : items.length;
+  const out: RawStrike[] = [];
+  for (let i = 0; i < len && i < items.length; i++) {
+    const n = items[i] as Record<string, unknown>;
+    const value = toBig(n.value ?? 0);
+    const pc = toBig(n.partial_commitment ?? 0);
+    if (pc === 0n && value === 0n) continue; // zero-padding slot
+    out.push({ partialCommitment: `0x${pc.toString(16)}`, value: Number(value) });
+  }
+  return out;
+}
+
 export interface ReputationSummary {
   /** Composite recorded score (sum of the agency's score notes); null if none recorded yet. */
   score: number | null;
   /** On-chain credit limit (CreditLineNote.limit); 0 if no line is open. */
   limit: number;
+  /** Total strike value (defaults recorded against the subject); subtracted from the score. */
+  strikeTotal: number;
+  /** Number of strikes (defaults) recorded against the subject. */
+  strikeCount: number;
   /** Payments made so far across active loans + fully repaid loans. */
   paymentsMade: number;
   /** Same sum, counting only loans/receipts in good standing. */
@@ -126,8 +158,10 @@ export interface ReputationSummary {
  *  is in flight, weight-derived estimate when nothing is on-chain yet). */
 export function displayScore(summary: ReputationSummary | null, fallback: number): number {
   if (summary) {
-    if (summary.score !== null) return summary.score;
-    if (summary.limit > 0) return scoreFromLimit(summary.limit);
+    // Net of strikes, with the contract's saturating-sub semantics (assert_score computes
+    // net = max(0, positive - strikes)).
+    if (summary.score !== null) return Math.max(0, summary.score - summary.strikeTotal);
+    if (summary.limit > 0) return Math.max(0, scoreFromLimit(summary.limit) - summary.strikeTotal);
   }
   return fallback;
 }
@@ -137,12 +171,14 @@ export async function fetchReputationSummary(
   env: Pick<AztecEnv, 'lending' | 'creditAgency'>,
   owner: AztecAddress,
 ): Promise<ReputationSummary> {
-  const [scores, limit, activeLoans, receipts] = await Promise.all([
+  const [scores, strikes, limit, activeLoans, receipts] = await Promise.all([
     fetchScores(env.creditAgency, owner),
+    fetchStrikes(env.creditAgency, owner),
     fetchCreditLimit(env.lending, owner),
     fetchLoanNotes(env.lending, owner),
     fetchRepaymentReceipts(env.lending, owner),
   ]);
+  const strikeTotal = strikes.reduce((sum, x) => sum + x.value, 0);
 
   // Composite score = sum of per-source score notes (today exactly one note exists).
   const score = scores.length > 0 ? scores.reduce((sum, s) => sum + s.score, 0) : null;
@@ -159,5 +195,5 @@ export async function fetchReputationSummary(
     if (r.loanStatus === GOOD_STANDING) paymentsOnTime += n;
   }
 
-  return { score, limit, paymentsMade, paymentsOnTime };
+  return { score, limit, strikeTotal, strikeCount: strikes.length, paymentsMade, paymentsOnTime };
 }

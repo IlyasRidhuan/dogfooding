@@ -42,6 +42,9 @@ export interface PublicLoan {
   /** Unix seconds of the next payment due; 0 once closed. */
   nextPaymentTs: number;
   status: PublicLoanStatus;
+  /** True if a strike was prepared at draw_down (partial_strike_note_commit != 0). Loans drawn
+   *  before the strike feature have no armed strike, so mark_default won't fire one. */
+  strikeArmed: boolean;
 }
 
 let node: ReturnType<typeof createAztecNodeClient> | null = null;
@@ -103,6 +106,7 @@ export async function fetchLoanBook(lending: LendingContract, from: AztecAddress
         displayId: `L-${loanIdHex.slice(-6).toUpperCase()}`,
         nextPaymentTs: Number(toBig(result.next_heartbeat_ts ?? 0)),
         status: STATUS_BY_CODE[code] ?? 'unknown',
+        strikeArmed: toBig(result.partial_strike_note_commit ?? 0) !== 0n,
       };
     }),
   );

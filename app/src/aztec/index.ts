@@ -176,6 +176,8 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   ).send({ from });
   await vault.methods.set_shares_token(shares.address).send({ from });
   await vault.methods.set_lending_contract(lending.address).send({ from });
+  // The lending contract files credit strikes on default (complete_strike) -- allow-list it.
+  await creditAgency.methods.set_striker(lending.address, true).send({ from });
 
   // Bootstrap balances. Amounts are whole token units ($1 = 1 unit), matching the vault share math
   // and draw_down (NOT 1e18-scaled — see DepositScreen). The initial supply sits with the lender, so

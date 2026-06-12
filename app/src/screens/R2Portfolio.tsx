@@ -3,6 +3,7 @@ import { T, F } from '@/tokens';
 import { SectionOpener } from '@/components';
 import { contributingSources, MAX_WEIGHTS } from '@/data/sources';
 import { MIN_LIMIT, creditLimitForScore, scoreFromWeights } from '@/data/creditScore';
+import { displayScore } from '@/data/reputation';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useReputationSummary } from '@/aztec/useReputationSummary';
 
@@ -12,8 +13,10 @@ const VIZ_H = 560;
 const fill = (i: number): string =>
   [T.text, T.accent, T.stone, T.accent2, T.stoneSoft, T.text, T.rule][i % 7] ?? T.text;
 
-/* R2 · Limit composition — the on-chain credit limit, attributed across the contributing sources
- * in proportion to their weights (plus the $500 base floor every borrower gets). */
+/* R2 · Limit composition — the credit limit the borrower's CURRENT standing earns, attributed
+ * across the contributing sources in proportion to their weights (plus the base floor every
+ * borrower gets). Derived from the NET score (recorded score minus strikes) through the SAME linear
+ * mapping the contract uses, so a default visibly shrinks the approved limit. */
 export function R2Portfolio() {
   const { pickedOptional } = useApplicationState();
   const summary = useReputationSummary();
@@ -22,13 +25,16 @@ export function R2Portfolio() {
   const contributing = useMemo(() => contributingSources(pickedOptional), [pickedOptional]);
   const sumWeights = contributing.reduce((sum, s) => sum + s.weight, 0);
 
-  // Headline: the on-chain credit limit (CreditLineNote.limit). Until it loads — or before a line is
-  // open — the weight-derived estimate (the figure O4 offers). The old $24,800 fixture exceeded the
-  // contract's $20,000 cap, so it is never shown.
-  const estimate = creditLimitForScore(scoreFromWeights(sumWeights, MAX_WEIGHTS));
-  const limit = summary && summary.limit > 0 ? summary.limit : estimate;
+  // The limit is derived from the net score (strikes already subtracted by displayScore) via
+  // creditLimitForScore -- the same mapping the lending contract enforces. With no strikes this
+  // equals the on-chain CreditLineNote.limit (the line was opened at that score); a default drops
+  // the score and therefore this composition. Before anything is on-chain, displayScore's fallback
+  // is the weight-derived estimate (the figure O4 offers); the old $24,800 fixture (over the
+  // $20,000 cap) is never shown.
+  const netScore = displayScore(summary, scoreFromWeights(sumWeights, MAX_WEIGHTS));
+  const limit = creditLimitForScore(netScore);
 
-  // Weight-proportional attribution over the band above the $500 floor: pct_i = w_i / sum(w),
+  // Weight-proportional attribution over the band above the MIN_LIMIT floor: pct_i = w_i / sum(w),
   // dollars_i = pct_i * (limit - MIN_LIMIT); plus a "Base" segment for the floor itself.
   const band = Math.max(0, limit - MIN_LIMIT);
   const segments = useMemo(

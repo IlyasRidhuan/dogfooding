@@ -61,7 +61,10 @@ export function L3Confirm() {
     const durationSecs = freqSecs * periods;
     const principal = BigInt(Math.round(quote.principal));
 
-    const call = lending.methods.draw_down(borrower.address.toField(), {
+    // owner_id + agency_id: per-contract scoped ids for the same subject (scoping is stubbed, so
+    // both are the borrower address today). draw_down also PREPARES the default strike against the
+    // agency id, fired by mark_default.
+    const call = lending.methods.draw_down(borrower.address.toField(), borrower.address.toField(), {
       principal,
       apr_in_bps: Math.round(quote.rate * 100), // 10% -> 1000 bps
       loan_duration_in_secs: durationSecs,

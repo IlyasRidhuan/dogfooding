@@ -8,6 +8,7 @@
 
 import type { LendingContract } from '@/aztec/artifacts/Lending';
 import type { AztecAddress } from '@aztec/aztec.js/addresses';
+import { Fr } from '@aztec/aztec.js/fields';
 import type { LoanStatus } from '@/tokens';
 import type { Loan } from './types';
 import { computeSchedule, principalPaidAfter, paymentSplit } from './loanSchedule';
@@ -142,9 +143,36 @@ export function toLoan(r: RawLoan): Loan {
   };
 }
 
-// The borrower's active loans, mapped for the dashboard.
+// Public loan-status codes (lending contract globals) -> UI LoanStatus. The PRIVATE LoanNote's
+// loan_status is set to GOOD_STANDING at draw_down and never updated, so late/default only exist in
+// the PUBLIC loan_status map. We overlay that here. CURED (recovered after a late) reads as on-track.
+const PUBLIC_STATUS_BY_CODE: Record<number, LoanStatus> = {
+  0: 'on-track', // GOOD_STANDING
+  1: 'paid', //     CLOSED
+  2: 'late', //     LATE
+  3: 'on-track', // CURED
+  4: 'default', //  DEFAULT
+};
+
+// The borrower's active loans, mapped for the dashboard. The private note carries no live standing,
+// so overlay each loan's PUBLIC status (get_loan_status) -- this is how late/default show up. A
+// settled loan ('paid', derived from payments made) keeps that regardless of the public mirror.
 export async function fetchActiveLoans(lending: LendingContract, owner: AztecAddress): Promise<Loan[]> {
-  return (await fetchLoanNotes(lending, owner)).map(toLoan);
+  const loans = (await fetchLoanNotes(lending, owner)).map(toLoan);
+  return Promise.all(
+    loans.map(async (loan) => {
+      if (loan.status === 'paid' || !loan.loanIdHex) return loan;
+      try {
+        const sim = await lending.methods.get_loan_status(Fr.fromHexString(loan.loanIdHex)).simulate({ from: owner });
+        const result = ((sim as { result?: unknown }).result ?? sim) as Record<string, unknown>;
+        const code = Number(toBig(result.loan_status ?? 0));
+        const publicStatus = PUBLIC_STATUS_BY_CODE[code];
+        return publicStatus ? { ...loan, status: publicStatus } : loan;
+      } catch {
+        return loan; // pre-feature loan / read error: keep the derived status
+      }
+    }),
+  );
 }
 
 // The borrower's on-chain credit limit (CreditLineNote.limit, whole token units); 0 if no line open.

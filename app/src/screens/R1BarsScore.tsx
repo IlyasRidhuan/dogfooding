@@ -30,6 +30,10 @@ export function R1BarsScore() {
   const score = displayScore(summary, summary ? weightScore : REPUTATION.score);
   // How far the picked sources lifted the score above the identity-only floor.
   const sinceIdentityOnly = Math.max(0, score - scoreFromWeights(IDENTITY_WEIGHT, MAX_WEIGHTS));
+  // Strikes (defaults) are private to the borrower -- only their own PXE can see them. The score
+  // above is already net of these; surface the deduction so the drop isn't unexplained.
+  const strikeTotal = summary?.strikeTotal ?? 0;
+  const strikeCount = summary?.strikeCount ?? 0;
 
   return (
     <div
@@ -96,6 +100,44 @@ export function R1BarsScore() {
             <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, textAlign: 'right' }}>+{s.weight}</span>
           </div>
         ))}
+        {/* Defaults: a real negative entry in the breakdown (private to the borrower), not just a
+            caption. Each strike is STRIKE_VALUE (100 pts); the bar is drawn from the right in red. */}
+        {strikeCount > 0 && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 100px 26px',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <span style={{ fontFamily: F.text, fontSize: 12, color: '#b3403a' }}>
+              Defaults{strikeCount > 1 ? ` (${strikeCount})` : ''}
+            </span>
+            <div
+              style={{
+                height: 6,
+                background: T.cardBg,
+                border: `1px solid ${T.rule}`,
+                position: 'relative',
+              }}
+            >
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  right: 0,
+                  width: `${Math.min(100, (strikeTotal / MAX_SCORE) * 100)}%`,
+                  background: '#b3403a',
+                }}
+              />
+            </div>
+            <span style={{ fontFamily: F.mono, fontSize: 11, color: '#b3403a', textAlign: 'right' }}>
+              −{strikeTotal}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -86,7 +86,7 @@ export function L2LiveTerms() {
   );
 
   return (
-    <Chrome tab="UNRUGD — tune your loan" url="unrugd.xyz/borrow" navActive="borrow">
+    <Chrome tab="UNRUGD — tune your loan" url="unrugd.xyz/borrow/tune" navActive="borrow">
       <div style={{ flex: 1, padding: '28px 48px', position: 'relative' }}>
         <h2
           style={{

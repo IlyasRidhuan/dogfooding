@@ -18,7 +18,7 @@ pub contract Lending {
     };
     use aztec::protocol::{
         address::AztecAddress,
-        hash::poseidon2_hash,
+        hash::{poseidon2_hash, poseidon2_hash_with_separator},
         traits::{Deserialize, Packable, Serialize},
     };
     use aztec::state_vars::{Map, Owned, PrivateMutable, PrivateSet, PublicImmutable, PublicMutable};
@@ -45,6 +45,12 @@ pub contract Lending {
     global CURED: u8 = 3;
     global DEFAULT: u8 = 4;
     global DEFAULT_GRACE_SECS: u64 = 30 * 86_400; // overdue past the due date this long -> default-able
+    // Fixed credit-score strike applied on default. A constant (not principal-proportional) so the
+    // public completion reveals only "a standard strike landed", never anything about loan size --
+    // and principal is private, so mark_default could not compute a proportional value anyway.
+    global STRIKE_VALUE: u128 = 100;
+    // Domain separator for deriving the strike randomness from the loan id.
+    global STRIKE_RANDOMNESS_DOM_SEP: Field = 0x5712153;
     // DEMO ONLY: when true, mark_loan_late / mark_default skip their timestamp gates (overdue /
     // grace-period checks), so standing transitions can be exercised without warping the sandbox
     // clock. The STATUS gates stay enforced. Set false for anything resembling production.
@@ -104,6 +110,12 @@ pub contract Lending {
     pub struct LoanStatusPublic {
         // When the next payment is due
         next_heartbeat_ts: u64,
+        // Partial strike-note commitment prepared at draw_down; mark_default completes it.
+        // TODO(privacy): this is H(agency_id), deterministic per subject, so all of a borrower's
+        // loans carry the same value here -- publicly linking them at draw time. Salting it requires
+        // dropping assert_score's select on partial_commitment first (integrity then rests on the
+        // accumulator match alone).
+        partial_strike_note_commit: Field,
         /// GOOD_STANDING / LATE
         loan_status: u8,
     }
@@ -162,9 +174,13 @@ pub contract Lending {
 
     #[external("public")]
     #[only_self]
-    fn set_loan_status(loan_id: Field, next_heartbeat_ts: u64) {
+    fn set_loan_status(loan_id: Field, next_heartbeat_ts: u64, partial_strike_note_commit: Field) {
         self.storage.loan_status.at(loan_id).write(
-            LoanStatusPublic { next_heartbeat_ts, loan_status: GOOD_STANDING },
+            LoanStatusPublic {
+                next_heartbeat_ts,
+                loan_status: GOOD_STANDING,
+                partial_strike_note_commit,
+            },
         );
         self.emit(LoanOpened { loan_id, next_payment_ts: next_heartbeat_ts });
     }
@@ -242,6 +258,21 @@ pub contract Lending {
                 next_heartbeat_ts: s.next_heartbeat_ts,
             },
         );
+        // Fire the strike prepared at draw_down: completes the borrower's private StrikeNote and
+        // advances the public accumulator, both keyed by the stored subject commitment -- no
+        // subject id or address appears here. The nonce must be the loan_id (what draw_down passed
+        // to prepare_strike); randomness is derived from it so the permissionless caller supplies
+        // nothing. Skipped for pre-feature loans (zero commitment).
+        if s.partial_strike_note_commit != 0 {
+            let randomness = poseidon2_hash_with_separator([loan_id], STRIKE_RANDOMNESS_DOM_SEP);
+            let agency = self.storage.credit_agency.read();
+            self.call(CreditAgency::at(agency).complete_strike(
+                s.partial_strike_note_commit,
+                STRIKE_VALUE,
+                randomness,
+                loan_id,
+            ));
+        }
         // NOTE: pool write-down deliberately omitted for now (we're only identifying the default).
     }
 
@@ -268,7 +299,7 @@ pub contract Lending {
     }
 
     #[external("private")]
-    fn draw_down(owner_id: Field, loan_terms: LoanTerms) {
+    fn draw_down(owner_id: Field, agency_id: Field, loan_terms: LoanTerms) {
         // TODO: Check reputation against reputation contract
         // TODO: Authenticate owner_id
         let owner = self.msg_sender();
@@ -322,10 +353,19 @@ pub contract Lending {
         let vault_addr = self.storage.vault_contract.read();
         self.call(Vault::at(vault_addr).disburse_loan(owner, loan_terms.principal));
 
+        // Prepare the strike fired on default: the partial note commits to the borrower's
+        // agency-scoped subject id, is delivered to `owner` (= msg_sender, the borrower -- the note
+        // recipient MUST be the borrower), and binds THIS contract as the only legal completer,
+        // with loan_id as the per-loan nonce (so multiple loans don't collide on the validity
+        // nullifier). mark_default later supplies the same loan_id to fire it.
+        let agency = self.storage.credit_agency.read();
+        let partial_strike_note_commit =
+            self.call(CreditAgency::at(agency).prepare_strike(owner, agency_id, owner_id, loan_id));
+
         // Finally update the public loan status (LEAKY)
         let next_heartbeat_ts =
             self.context.get_anchor_block_header().timestamp() + loan_terms.payment_freq_in_secs;
-        self.enqueue_self.set_loan_status(loan_id, next_heartbeat_ts)
+        self.enqueue_self.set_loan_status(loan_id, next_heartbeat_ts, partial_strike_note_commit)
     }
 
     #[external("private")]

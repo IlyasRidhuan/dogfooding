@@ -137,8 +137,8 @@ credit_agency: {
     /** constructor(vault: struct, credit_agency: struct) */
     constructor: ((vault: AztecAddressLike, credit_agency: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** draw_down(owner_id: field, loan_terms: struct) */
-    draw_down: ((owner_id: FieldLike, loan_terms: { principal: (bigint | number), apr_in_bps: (bigint | number), loan_duration_in_secs: (bigint | number), payment_freq_in_secs: (bigint | number) }) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** draw_down(owner_id: field, agency_id: field, loan_terms: struct) */
+    draw_down: ((owner_id: FieldLike, agency_id: FieldLike, loan_terms: { principal: (bigint | number), apr_in_bps: (bigint | number), loan_duration_in_secs: (bigint | number), payment_freq_in_secs: (bigint | number) }) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** get_active_loans(owner: struct) */
     get_active_loans: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

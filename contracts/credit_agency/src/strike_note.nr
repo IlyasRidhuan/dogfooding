@@ -82,14 +82,30 @@ impl NoteHash for StrikeNote {
     }
 }
 
-/// Commitment to the private content of a partial strike (the id that stays hidden).
+/// Commitment to the private content of a partial strike (the id that stays hidden). STABLE per
+/// subject: this is the accumulator key, the assert_score select value, and StrikeNote.partial_commitment.
 pub fn compute_partial_commitment(id: Field) -> Field {
     poseidon2_hash_with_separator([id], DOM_SEP__NOTE_HASH)
 }
 
+/// Per-loan UNIQUE raw completion-log tag. Folds the per-loan `nonce` (loan_id) into the (per-subject,
+/// deterministic) commitment so each preparation delivers a partial note with a distinct tag -- the
+/// framework keys pending partial notes by this tag and assumes a single completion log per tag.
+/// Reuses DOM_SEP__NOTE_COMPLETION_LOG_TAG as the poseidon separator (the framework re-applies
+/// compute_log_tag with the same separator on top; double use of a separator is not an issue).
+pub fn compute_completion_log_tag(commitment: Field, nonce: Field) -> Field {
+    poseidon2_hash_with_separator([commitment, nonce], DOM_SEP__NOTE_COMPLETION_LOG_TAG)
+}
+
 #[derive(Packable)]
-// No private note content beyond the commitment: `value` and `randomness` are both public.
-struct StrikePartialNotePrivateLogContent {}
+// Private note content carried in the partial-note delivery log: the subject commitment. It is the
+// first packed field of StrikeNote, and `value` + `randomness` (the remaining packed fields) are
+// supplied PUBLICLY at completion. During discovery the framework concatenates this private content
+// with the public completion-log content to reconstruct the full packed note, so this MUST hold
+// every packed field that is not in the public completion log -- here, `partial_commitment`.
+struct StrikePartialNotePrivateLogContent {
+    partial_commitment: Field,
+}
 
 impl NoteType for StrikePartialNotePrivateLogContent {
     fn get_id() -> Field {
@@ -108,15 +124,29 @@ impl PartialNote {
     /// PRIVATE: commit to the hidden `id`, deliver a discovery log to `recipient`, and push a
     /// validity commitment so the public completion can prove this partial note + completer are
     /// legitimate. Returns the partial note (whose `id` is the commitment).
+    /// `nonce` makes the validity nullifier unique per preparation (the commitment alone is
+    /// deterministic per subject, so a second prepare would collide) -- the strike flow passes the
+    /// loan_id, and complete() must be given the SAME nonce or the validity check fails.
     pub fn new(
         id: Field,
         context: &mut PrivateContext,
         recipient: AztecAddress,
         completer: AztecAddress,
+        nonce: Field,
     ) -> Self {
         let commitment = compute_partial_commitment(id);
 
-        let private_log_content = StrikePartialNotePrivateLogContent {};
+        // The completion-log tag is the framework's matching key between this delivered partial note
+        // and the public completion log. It MUST be unique per preparation: the commitment alone is
+        // deterministic per subject (H(id)), so every loan for the same borrower would otherwise
+        // deliver a partial note with the same tag, and once one loan's strike is completed PXE would
+        // match a later loan's still-pending partial note against the earlier completion log and fail
+        // reconstruction. We fold the per-loan `nonce` (the loan_id) so each preparation gets its own
+        // tag. The tag is independent of the note hash and the packed note content, so the accumulator
+        // key, the assert_score select, and the note hash all remain H(id)-based and unchanged.
+        let completion_log_tag = compute_completion_log_tag(commitment, nonce);
+
+        let private_log_content = StrikePartialNotePrivateLogContent { partial_commitment: commitment };
         do_private_message_delivery(
             context,
             || {
@@ -124,7 +154,7 @@ impl PartialNote {
                     private_log_content,
                     recipient,
                     commitment,
-                    commitment,
+                    completion_log_tag,
                 )
             },
             Option::none(),
@@ -133,7 +163,7 @@ impl PartialNote {
         );
 
         let partial_note = PartialNote { id: commitment };
-        context.push_nullifier(partial_note.compute_validity_commitment(completer));
+        context.push_nullifier(partial_note.compute_validity_commitment(completer, nonce));
         partial_note
     }
 
@@ -146,25 +176,33 @@ impl PartialNote {
         storage_slot: Field,
         value: u128,
         randomness: Field,
+        nonce: Field,
     ) {
         // Prove the partial note + completer are legitimate via the validity commitment in the nullifier tree.
-        let validity_commitment = self.compute_validity_commitment(completer);
+        let validity_commitment = self.compute_validity_commitment(completer, nonce);
         // Safety: the nullifier's existence is proof the contract validated the partial note's preimage.
         assert(
             context.nullifier_exists_unsafe(validity_commitment, context.this_address()),
             "Invalid partial note or completer",
         );
 
-        let log_tag = compute_log_tag(self.id, DOM_SEP__NOTE_COMPLETION_LOG_TAG);
+        // Emit the completion log under the SAME per-loan tag the partial note was delivered with in
+        // `new` (the raw tag is poseidon2([commitment, nonce]); the framework applies compute_log_tag
+        // to it on both sides). `nonce` here is the loan_id, identical to what `new` received. The log
+        // carries (storage_slot, value, randomness): storage_slot is stripped by discovery and the
+        // remaining (value, randomness) are the public packed fields, concatenated after the private
+        // partial_commitment to reconstruct the full StrikeNote packed content.
+        let raw_tag = compute_completion_log_tag(self.id, nonce);
+        let log_tag = compute_log_tag(raw_tag, DOM_SEP__NOTE_COMPLETION_LOG_TAG);
         context.emit_public_log_unsafe(log_tag, [storage_slot, value.to_field(), randomness]);
         context.push_note_hash(self.compute_complete_note_hash(storage_slot, value, randomness));
     }
 
     /// Binds the partial note's commitment to the designated completer; loaded from the nullifier tree
     /// during public completion to verify both are legitimate.
-    pub fn compute_validity_commitment(self, completer: AztecAddress) -> Field {
+    pub fn compute_validity_commitment(self, completer: AztecAddress, nonce: Field) -> Field {
         poseidon2_hash_with_separator(
-            [self.id, completer.to_field()],
+            [self.id, completer.to_field(), nonce],
             DOM_SEP__PARTIAL_NOTE_VALIDITY_COMMITMENT,
         )
     }
@@ -197,7 +235,7 @@ impl FromField for PartialNote {
 }
 
 mod test {
-    use super::{compute_partial_commitment, PartialNote, StrikeNote};
+    use super::{compute_completion_log_tag, compute_partial_commitment, PartialNote, StrikeNote};
     use aztec::{
         note::note_interface::NoteHash,
         protocol::{address::AztecAddress, traits::FromField},
@@ -208,8 +246,21 @@ mod test {
     global randomness: Field = 42;
     global storage_slot: Field = 13;
 
-    // A directly-built StrikeNote must hash identically to a partial note created + completed with the
-    // same values (same hash function, same field order).
+    // Two preparations for the SAME subject but with different per-loan nonces must produce DIFFERENT
+    // completion-log tags (so their pending partial notes don't collide in PXE), while sharing the
+    // same per-subject commitment (the accumulator key / assert_score select value is unchanged).
+    #[test]
+    fn distinct_nonces_yield_distinct_tags_same_commitment() {
+        let commitment = compute_partial_commitment(id);
+
+        let tag_loan_1 = compute_completion_log_tag(commitment, 1);
+        let tag_loan_2 = compute_completion_log_tag(commitment, 2);
+
+        assert(tag_loan_1 != tag_loan_2, "tags must differ across loans");
+        // The commitment itself is nonce-independent (stable per subject).
+        assert_eq(commitment, compute_partial_commitment(id));
+    }
+
     #[test]
     fn note_hash_matches_completed_partial_note_hash() {
         let commitment = compute_partial_commitment(id);

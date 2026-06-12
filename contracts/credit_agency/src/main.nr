@@ -12,12 +12,12 @@ pub contract CreditAgency {
     use aztec::protocol::{
         address::AztecAddress,
         point::Point,
-        traits::{Deserialize, Packable, Serialize, ToField},
+        traits::{Deserialize, FromField, Packable, Serialize, ToField},
     };
-    use aztec::state_vars::{Map, Owned, PrivateSet, PublicImmutable, PublicMutable};
+    use aztec::state_vars::{Map, Owned, PrivateSet, PublicImmutable, PublicMutable, StateVariable};
     use reputation_contract::Reputation;
 
-    use super::strike_note::{compute_partial_commitment, StrikeNote};
+    use super::strike_note::{compute_partial_commitment, PartialNote, StrikeNote};
     use aztec::note::{
         note_getter::MAX_NOTES_PER_PAGE, note_getter_options::NoteGetterOptions,
         note_interface::NoteProperties, note_viewer_options::NoteViewerOptions,
@@ -45,9 +45,12 @@ pub contract CreditAgency {
         reputation: PublicImmutable<AztecAddress, Context>,
         // Admin: manages the striker allow-list.
         admin: PublicImmutable<AztecAddress, Context>,
-        // subject (agency-scoped) id -> running Pedersen strike-commitment accumulator point. Seeded
-        // to the point at infinity by `register`; each strike adds pedersen_commitment([value,
-        // randomness]) (fixed NUMS generators -> binding, so strikes can't be hidden).
+        // SUBJECT COMMITMENT (compute_partial_commitment(agency_id), i.e. H(id)) -> running Pedersen
+        // strike accumulator point. Keyed by the commitment, NOT the raw id, so the PUBLIC strike
+        // completion (which only holds the commitment stored against a loan) can advance it without
+        // the raw subject id ever appearing in public calldata. Seeded to the point at infinity by
+        // `register`; each strike adds pedersen_commitment([value, randomness]) (fixed NUMS
+        // generators -> binding, so strikes can't be hidden).
         strikes_accumulator: Map<Field, PublicMutable<Point, Context>, Context>,
         // subject id -> registered marker. Set once (prevents re-registration resetting the
         // accumulator and thereby wiping strikes).
@@ -56,7 +59,11 @@ pub contract CreditAgency {
         valid_strikers: Map<AztecAddress, PublicMutable<bool, Context>, Context>,
         // Fully private creditworthiness score notes (one per identity, reputation source).
         scores: Owned<PrivateSet<CreditScoreNote, Context>, Context>,
-        // Fully private strike notes (completed in public).
+        // Fully private strike notes (completed in public). NOTE: Owned.at(owner) does NOT derive a
+        // per-owner slot -- all notes share the set's BASE slot and the owner is retrieval context
+        // only (same as the token's private balances). That is what lets the PUBLIC completion push
+        // a note hash here without knowing the owner: it folds the base slot, and the note is bound
+        // to its subject by the partial commitment inside the hash. Never written via insert.
         strikes: Owned<PrivateSet<StrikeNote, Context>, Context>,
     }
 
@@ -86,11 +93,11 @@ pub contract CreditAgency {
         self.storage.admin.read()
     }
 
-    /// The strike-accumulator commitment point for a subject (by id).
+    /// The strike-accumulator point for a subject, by SUBJECT COMMITMENT (H(agency_id)).
     #[external("public")]
     #[view]
-    fn get_commitment(id: Field) -> Point {
-        self.storage.strikes_accumulator.at(id).read()
+    fn get_commitment(subject_commitment: Field) -> Point {
+        self.storage.strikes_accumulator.at(subject_commitment).read()
     }
 
     /// Asserts a recomputed strike commitment matches a subject's public accumulator. Called
@@ -98,8 +105,11 @@ pub contract CreditAgency {
     /// strike notes; equality proves none were hidden.
     #[external("public")]
     #[view]
-    fn assert_commitment_match(id: Field, commitment: EmbeddedCurvePoint) {
-        assert_eq(commitment, self.storage.strikes_accumulator.at(id).read().to_embedded());
+    fn assert_commitment_match(subject_commitment: Field, commitment: EmbeddedCurvePoint) {
+        assert_eq(
+            commitment,
+            self.storage.strikes_accumulator.at(subject_commitment).read().to_embedded(),
+        );
     }
 
     // -------------------------------------------------------------------------------------------
@@ -129,28 +139,86 @@ pub contract CreditAgency {
     #[only_self]
     fn _register(owner_id: Field) {
         // PublicImmutable.initialize reverts if already registered, so the accumulator can't be reset
-        // (which would wipe strikes).
+        // (which would wipe strikes). The accumulator is keyed by the subject COMMITMENT (H(id)),
+        // matching the strike completion + assert_score read side.
         self.storage.registered.at(owner_id).initialize(true);
-        self.storage.strikes_accumulator.at(owner_id).write(Point::point_at_infinity());
+        let subject_commitment = compute_partial_commitment(owner_id);
+        self.storage.strikes_accumulator.at(subject_commitment).write(Point::point_at_infinity());
     }
 
     // -------------------------------------------------------------------------------------------
     // Strikes
     // -------------------------------------------------------------------------------------------
 
+    #[external("public")]
+    #[view]
+    fn assert_valid_striker(address: AztecAddress) {
+        assert(self.storage.valid_strikers.at(address).read(), "Disallowed Striker");
+    }
+
+    #[external("private")]
+    fn prepare_strike(
+        owner: AztecAddress,
+        agency_id: Field,
+        external_id: Field,
+        nonce: Field,
+    ) -> pub Field {
+        // The COMPLETER is whoever is calling us across the contract boundary
+        // for the default flow that is the lending contract (draw_down's self.call).
+        let completer = self.msg_sender();
+        // id is the agency-scoped subject id; verify it belongs to `owner` (stub today).
+        assert_linked(agency_id, external_id);
+        let partial = PartialNote::new(agency_id, self.context, owner, completer, nonce);
+        partial.to_field() // the partial commitment, for lending to store against the loan_id
+    }
+
+    /// Fire a strike prepared at draw_down: completes the partial StrikeNote (the borrower's
+    /// private note, discovered via the completion log) AND advances the public accumulator, both
+    /// keyed by the subject commitment -- the raw subject id never appears here. Only allow-listed
+    /// strikers (the lending contract) may call, and the validity commitment additionally enforces
+    /// that THIS caller prepared THIS (commitment, nonce) pair: nonce must be the same value passed
+    /// to prepare_strike (the loan_id).
+    #[external("public")]
+    fn complete_strike(
+        subject_commitment: Field,
+        strike_value: u128,
+        randomness: Field,
+        nonce: Field,
+    ) {
+        let completer = self.msg_sender();
+        assert(self.storage.valid_strikers.at(completer).read(), "not a valid striker");
+
+        // Complete the borrower's private strike note at the commitment-derived slot (the same slot
+        // assert_score reads via strikes.at(partial_commitment)).
+        PartialNote::from_field(subject_commitment).complete(
+            self.context,
+            completer,
+            self.storage.strikes.get_storage_slot(),
+            strike_value,
+            randomness,
+            nonce,
+        );
+
+        // Advance the public accumulator so the note can never be omitted in assert_score.
+        let current = self.storage.strikes_accumulator.at(subject_commitment).read();
+        let updated =
+            current.to_embedded() + pedersen_commitment([strike_value as Field, randomness]);
+        self.storage.strikes_accumulator.at(subject_commitment).write(Point::from(updated));
+    }
+
     /// File a strike against a registered subject by adding a Pedersen commitment to its accumulator.
     /// Restricted to allow-listed strikers. (The subject must be registered first, else the
     /// accumulator is uninitialised and the point addition fails.)
     #[external("public")]
-    fn strike(id: Field, strike_value: u128, randomness: Field) {
+    fn strike(subject_commitment: Field, strike_value: u128, randomness: Field) {
         assert(self.storage.valid_strikers.at(self.msg_sender()).read(), "not a valid striker");
-        let current = self.storage.strikes_accumulator.at(id).read();
+        let current = self.storage.strikes_accumulator.at(subject_commitment).read();
         // pedersen_commitment uses fixed, independent NUMS generators, so the accumulator binds the
         // strike total (no equivocation by the subject). Homomorphic: the sum of per-strike
         // commitments equals pedersen_commitment([sum value, sum randomness]).
         let commitment = pedersen_commitment([strike_value as Field, randomness]);
         let updated = current.to_embedded() + commitment;
-        self.storage.strikes_accumulator.at(id).write(Point::from(updated));
+        self.storage.strikes_accumulator.at(subject_commitment).write(Point::from(updated));
     }
 
     // -------------------------------------------------------------------------------------------
@@ -190,7 +258,7 @@ pub contract CreditAgency {
             }
         }
         self.enqueue_self_static.assert_commitment_match(
-            id,
+            partial_commitment,
             pedersen_commitment([strike_total as Field, strike_randomness]),
         );
 
@@ -239,7 +307,7 @@ pub contract CreditAgency {
             }
         }
         self.enqueue_self_static.assert_commitment_match(
-            id,
+            partial_commitment,
             pedersen_commitment([strike_total as Field, strike_randomness]),
         );
 
@@ -286,6 +354,14 @@ pub contract CreditAgency {
         owner: AztecAddress,
     ) -> BoundedVec<CreditScoreNote, MAX_NOTES_PER_PAGE> {
         self.storage.scores.at(owner).view_notes(NoteViewerOptions::new())
+    }
+
+    /// Read the caller's strike notes off-chain via the PXE's discovered notes (utility, not a tx).
+    #[external("utility")]
+    unconstrained fn get_strikes(
+        owner: AztecAddress,
+    ) -> BoundedVec<StrikeNote, MAX_NOTES_PER_PAGE> {
+        self.storage.strikes.at(owner).view_notes(NoteViewerOptions::new())
     }
 
     // -------------------------------------------------------------------------------------------

@@ -248,6 +248,17 @@ export function LenderLoanBookScreen() {
                     }}
                   >
                     {l.status}
+                    {/* Whether a strike was armed at draw_down. A loan with no armed strike (drawn
+                        before the strike feature / on a stale deploy) will mark defaulted but file
+                        NO strike -- this is the usual reason a default doesn't dent the score. */}
+                    {!l.strikeArmed && l.status !== 'closed' && (
+                      <span
+                        title="no strike armed at draw-down (pre-feature loan) — marking default will not file a strike"
+                        style={{ display: 'block', color: T.stone, fontSize: 9, marginTop: 2, textTransform: 'none' }}
+                      >
+                        no strike armed
+                      </span>
+                    )}
                   </span>
                   <span>
                     {l.status === 'on-track' ? (

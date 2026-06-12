@@ -125,8 +125,8 @@ strikes: {
   /** Type-safe wrappers for the public methods exposed by the contract. */
   public declare methods: {
     
-    /** assert_commitment_match(id: field, commitment: struct) */
-    assert_commitment_match: ((id: FieldLike, commitment: { x: FieldLike, y: FieldLike }) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** assert_commitment_match(subject_commitment: field, commitment: struct) */
+    assert_commitment_match: ((subject_commitment: FieldLike, commitment: { x: FieldLike, y: FieldLike }) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** assert_credit_threshold(id: field, threshold: integer) */
     assert_credit_threshold: ((id: FieldLike, threshold: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -134,14 +134,20 @@ strikes: {
     /** assert_score(owner: struct, id: field, score: integer) */
     assert_score: ((owner: AztecAddressLike, id: FieldLike, score: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** assert_valid_striker(address: struct) */
+    assert_valid_striker: ((address: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** complete_strike(subject_commitment: field, strike_value: integer, randomness: field, nonce: field) */
+    complete_strike: ((subject_commitment: FieldLike, strike_value: (bigint | number), randomness: FieldLike, nonce: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** constructor(admin: struct, reputation: struct) */
     constructor: ((admin: AztecAddressLike, reputation: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** get_admin() */
     get_admin: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** get_commitment(id: field) */
-    get_commitment: ((id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** get_commitment(subject_commitment: field) */
+    get_commitment: ((subject_commitment: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** get_reputation() */
     get_reputation: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -149,8 +155,14 @@ strikes: {
     /** get_scores(owner: struct) */
     get_scores: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** get_strikes(owner: struct) */
+    get_strikes: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** prepare_strike(owner: struct, agency_id: field, external_id: field, nonce: field) */
+    prepare_strike: ((owner: AztecAddressLike, agency_id: FieldLike, external_id: FieldLike, nonce: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** public_dispatch(selector: field) */
     public_dispatch: ((selector: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -167,8 +179,8 @@ strikes: {
     /** set_striker(striker: struct, allowed: boolean) */
     set_striker: ((striker: AztecAddressLike, allowed: boolean) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** strike(id: field, strike_value: integer, randomness: field) */
-    strike: ((id: FieldLike, strike_value: (bigint | number), randomness: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** strike(subject_commitment: field, strike_value: integer, randomness: field) */
+    strike: ((subject_commitment: FieldLike, strike_value: (bigint | number), randomness: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** sync_state(scope: struct) */
     sync_state: ((scope: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

@@ -52,14 +52,19 @@ export function DashboardScreen() {
   const [realLoans, setRealLoans] = useState<Loan[] | null>(null);
   useEffect(() => {
     let cancelled = false;
-    fetchActiveLoans(lending, accounts.borrower.address)
-      .then((ls) => !cancelled && setRealLoans(ls))
-      .catch((e) => {
-        console.warn('[dashboard] failed to read loans:', (e as Error).message);
-        if (!cancelled) setRealLoans(null);
-      });
+    const read = () =>
+      fetchActiveLoans(lending, accounts.borrower.address)
+        .then((ls) => !cancelled && setRealLoans(ls))
+        .catch((e) => {
+          console.warn('[dashboard] failed to read loans:', (e as Error).message);
+        });
+    // Poll: a loan's standing (late/default) changes from the LENDER side via the public status
+    // mirror, so re-read to surface it without a manual reload. Matches the 8s cadence elsewhere.
+    void read();
+    const t = setInterval(() => void read(), 8_000);
     return () => {
       cancelled = true;
+      clearInterval(t);
     };
   }, [lending, accounts]);
   const loans = realLoans && realLoans.length > 0 ? realLoans : ALL_LOANS;
@@ -200,6 +205,12 @@ export function DashboardScreen() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <KV label="On-time payments" value={`${paymentsOnTime} / ${paymentsMade}`} />
               <KV label="Sources connected" value={`${sourcesConnected} of ${SOURCES.length}`} />
+              {summary && summary.strikeCount > 0 && (
+                <KV
+                  label="Defaults"
+                  value={`${summary.strikeCount} · −${summary.strikeTotal} pts`}
+                />
+              )}
             </div>
             <div style={{ marginTop: 14 }}>
               <GhostBtn style={{ width: '100%', justifyContent: 'center', display: 'flex' }}>

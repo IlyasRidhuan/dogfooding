@@ -8,6 +8,7 @@ import { UNRUGD_RATE } from '@/data/quote';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
+import { useReputationSummary } from '@/aztec/useReputationSummary';
 
 const PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
 
@@ -27,12 +28,20 @@ export function O4ScoreReveal() {
     return SOURCES.filter((s) => keep.has(s.key));
   }, [pickedOptional]);
 
-  // Credit score from the contributing sources (FICO-style band), then the credit limit derived from
-  // it by the SAME mapping the lending contract uses — so the displayed limit equals the on-chain one.
-  const score = useMemo(
+  // Credit score from the contributing sources (FICO-style band). The CLAIMED score for
+  // open_credit_line must equal the agency's record EXACTLY: sum of recorded score notes MINUS any
+  // strikes (assert_score computes net = max(0, positive - strikes) and asserts equality). Prefer
+  // the on-chain summary (recorded score + strikes); the weight-derived figure covers the gap
+  // before the summary loads (and equals the recorded composite when no strikes exist).
+  const summary = useReputationSummary();
+  const weightScore = useMemo(
     () => scoreFromWeights(contributing.reduce((sum, s) => sum + s.weight, 0), MAX_WEIGHTS),
     [contributing]
   );
+  const score =
+    summary && summary.score !== null
+      ? Math.max(0, summary.score - summary.strikeTotal)
+      : weightScore;
   const limit = useMemo(() => creditLimitForScore(score), [score]);
 
   const remainingOptional = SOURCES.filter(
