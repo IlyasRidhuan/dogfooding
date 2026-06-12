@@ -3,7 +3,6 @@ import { O1Landing } from './screens/O1Landing';
 import { O2ConnectChecklist } from './screens/O2ConnectChecklist';
 import { O3GenerateProofs } from './screens/O3GenerateProofs';
 import { O4ScoreReveal } from './screens/O4ScoreReveal';
-import { L1ClassicForm } from './screens/L1ClassicForm';
 import { L2LiveTerms } from './screens/L2LiveTerms';
 import { L3Confirm } from './screens/L3Confirm';
 import { DashboardScreen } from './screens/DashboardScreen';
@@ -27,8 +26,7 @@ export function App() {
       <Route path="/apply/result" element={<O4ScoreReveal />} />
 
       {/* Application */}
-      <Route path="/borrow" element={<L1ClassicForm />} />
-      <Route path="/borrow/tune" element={<L2LiveTerms />} />
+      <Route path="/borrow" element={<L2LiveTerms />} />
       <Route path="/borrow/confirm" element={<L3Confirm />} />
 
       {/* Borrower */}

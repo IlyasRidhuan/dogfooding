@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, Diamond, PrimaryBtn, GhostBtn } from '@/components';
+import { UNRUGD_RATE } from '@/data/quote';
 
 export function O1Landing() {
   const nav = useNavigate();
@@ -76,7 +77,7 @@ export function O1Landing() {
             <GhostBtn>How underwriting works</GhostBtn>
           </div>
           <div style={{ marginTop: 48, display: 'flex', gap: 40 }}>
-            {([['avg. rate', '7.4%'], ['to a quote', '2 min'], ['range', '$500 — $250k']] as const).map(([l, v]) => (
+            {([['avg. rate', `${UNRUGD_RATE}%`], ['to a quote', '2 min'], ['range', '$500 — $250k']] as const).map(([l, v]) => (
               <div key={l}>
                 <div
                   style={{

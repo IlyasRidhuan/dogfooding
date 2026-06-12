@@ -31,6 +31,7 @@ import { useApplicationState } from '@/state/ApplicationState';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 import tierTree from '@/aztec/tierTree.json';
+import { UNRUGD_RATE } from '@/data/quote';
 
 // Profiling options for the on-chain submission tx — enumerate circuits without proving.
 const SUBMIT_PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
@@ -492,7 +493,7 @@ export function O3GenerateProofs() {
         </div>
       </div>
       <StepFooter
-        status="Quote so far $18,400 · 7.4% APR · raises as more proofs land"
+        status={`Quote so far $18,400 · ${UNRUGD_RATE}% APR · raises as more proofs land`}
         primary="Continue when ready"
         onPrimary={handleContinue}
         onSecondary={() => nav('/apply/sources')}

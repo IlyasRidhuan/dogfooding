@@ -2,8 +2,8 @@ use aztec::macros::aztec;
 
 #[aztec]
 pub contract Lending {
-    use vault_contract::Vault;
     use credit_agency_contract::CreditAgency;
+    use vault_contract::Vault;
 
     use aztec::macros::{
         events::event,
@@ -193,11 +193,13 @@ pub contract Lending {
             s.next_heartbeat_ts = next_heartbeat_ts;
         }
         self.storage.loan_status.at(loan_id).write(s);
-        self.emit(LoanStatusChanged {
-            loan_id,
-            loan_status: s.loan_status,
-            next_heartbeat_ts: s.next_heartbeat_ts,
-        });
+        self.emit(
+            LoanStatusChanged {
+                loan_id,
+                loan_status: s.loan_status,
+                next_heartbeat_ts: s.next_heartbeat_ts,
+            },
+        );
     }
 
     #[external("public")]
@@ -210,11 +212,13 @@ pub contract Lending {
         }
         s.loan_status = LATE;
         self.storage.loan_status.at(loan_id).write(s);
-        self.emit(LoanStatusChanged {
-            loan_id,
-            loan_status: s.loan_status,
-            next_heartbeat_ts: s.next_heartbeat_ts,
-        });
+        self.emit(
+            LoanStatusChanged {
+                loan_id,
+                loan_status: s.loan_status,
+                next_heartbeat_ts: s.next_heartbeat_ts,
+            },
+        );
     }
 
     #[external("public")]
@@ -231,11 +235,13 @@ pub contract Lending {
         }
         s.loan_status = DEFAULT;
         self.storage.loan_status.at(loan_id).write(s);
-        self.emit(LoanStatusChanged {
-            loan_id,
-            loan_status: s.loan_status,
-            next_heartbeat_ts: s.next_heartbeat_ts,
-        });
+        self.emit(
+            LoanStatusChanged {
+                loan_id,
+                loan_status: s.loan_status,
+                next_heartbeat_ts: s.next_heartbeat_ts,
+            },
+        );
         // NOTE: pool write-down deliberately omitted for now (we're only identifying the default).
     }
 
@@ -530,7 +536,11 @@ pub contract Lending {
                     0
                 };
                 let p = if want < balance { want } else { balance };
-                let d = if period == n { balance + interest } else { interest + p };
+                let d = if period == n {
+                    balance + interest
+                } else {
+                    interest + p
+                };
                 if period == k {
                     due = d;
                     principal_portion = p;
@@ -563,7 +573,11 @@ pub contract Lending {
                     0
                 };
                 let p = if want < balance { want } else { balance };
-                let d = if period == n { balance + interest } else { interest + p };
+                let d = if period == n {
+                    balance + interest
+                } else {
+                    interest + p
+                };
                 total = total + d;
                 balance -= p;
             }
@@ -681,12 +695,20 @@ pub contract Lending {
         let schedule = compute_schedule(loan_terms);
         assert(schedule.number_of_payments == 30, "expected 30 daily payments");
         assert(schedule.payment == 34, "payment must be the amortised installment, never zero");
-        assert(schedule.total_owed == 1003, "carried interest must be charged (total owed > principal)");
+        assert(
+            schedule.total_owed == 1003,
+            "carried interest must be charged (total owed > principal)",
+        );
 
         let mut principal_sum: u128 = 0;
         for j in 0..30 {
-            let (due, principal_portion) =
-                payment_split(1000, schedule.periodic_rate_scaled, schedule.payment, 30, j + 1);
+            let (due, principal_portion) = payment_split(
+                1000,
+                schedule.periodic_rate_scaled,
+                schedule.payment,
+                30,
+                j + 1,
+            );
             assert(due > 0, "every daily payment is positive");
             principal_sum += principal_portion;
         }
@@ -711,8 +733,13 @@ pub contract Lending {
 
         let mut principal_sum: u128 = 0;
         for j in 0..30 {
-            let (_due, principal_portion) =
-                payment_split(50, schedule.periodic_rate_scaled, schedule.payment, 30, j + 1);
+            let (_due, principal_portion) = payment_split(
+                50,
+                schedule.periodic_rate_scaled,
+                schedule.payment,
+                30,
+                j + 1,
+            );
             principal_sum += principal_portion;
         }
         assert(principal_sum == 50, "principal portions must sum to principal, with no overdraw");

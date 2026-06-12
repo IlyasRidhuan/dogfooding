@@ -86,7 +86,7 @@ export function L2LiveTerms() {
   );
 
   return (
-    <Chrome tab="UNRUGD — tune your loan" url="unrugd.xyz/borrow/tune" navActive="borrow">
+    <Chrome tab="UNRUGD — tune your loan" url="unrugd.xyz/borrow" navActive="borrow">
       <div style={{ flex: 1, padding: '28px 48px', position: 'relative' }}>
         <h2
           style={{
@@ -103,6 +103,39 @@ export function L2LiveTerms() {
         </h2>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {/* Loan name — stored in the browser keyed by loan_id after draw-down (loanLabels); the
+              note has no spare field for it, so nothing about the name touches the chain. */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              borderBottom: `1px solid ${T.rule}`,
+              paddingBottom: 18,
+            }}
+          >
+            <div style={leftColStyle}>
+              <div style={fieldLabelStyle}>Loan name</div>
+            </div>
+            <input
+              value={loanDraft.name}
+              onChange={(e) => updateLoanDraft({ name: e.target.value })}
+              placeholder="e.g. Studio runway, Q3"
+              style={{
+                flex: 1,
+                marginLeft: 44,
+                background: 'transparent',
+                border: 0,
+                borderBottom: `1px solid ${T.rule}`,
+                padding: '6px 2px',
+                fontFamily: F.serif,
+                fontWeight: 300,
+                fontSize: 28,
+                letterSpacing: '-0.02em',
+                color: T.text,
+                outline: 'none',
+              }}
+            />
+          </div>
           {/* Amount + slider */}
           <div
             style={{

@@ -13,8 +13,8 @@ import { computeSchedule } from './loanSchedule';
  * creates is the one that was quoted.
  */
 
-export const UNRUGD_RATE = 7.2; // % APR — single rate, design invariant
-export const UNRUGD_APR_BPS = Math.round(UNRUGD_RATE * 100); // 720 bps, as draw_down receives it
+export const UNRUGD_RATE = 10; // % APR — single rate, design invariant
+export const UNRUGD_APR_BPS = Math.round(UNRUGD_RATE * 100); // 1000 bps, as draw_down receives it
 
 export interface Quote {
   rate: number;

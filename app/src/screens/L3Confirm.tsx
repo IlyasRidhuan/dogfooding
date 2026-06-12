@@ -63,7 +63,7 @@ export function L3Confirm() {
 
     const call = lending.methods.draw_down(borrower.address.toField(), {
       principal,
-      apr_in_bps: Math.round(quote.rate * 100), // 7.2% -> 720 bps
+      apr_in_bps: Math.round(quote.rate * 100), // 10% -> 1000 bps
       loan_duration_in_secs: durationSecs,
       payment_freq_in_secs: freqSecs,
     });

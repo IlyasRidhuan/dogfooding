@@ -9,6 +9,7 @@
  */
 
 import type { Loan, Payment, Pool, LenderPosition, ProofSource } from './types';
+import { UNRUGD_RATE } from './quote';
 import {
   ALL_LOANS,
   NEXT_PAYMENT,
@@ -73,7 +74,7 @@ export const loans: LoansApi = {
   async quote({ amount, termMonths, cadence }) {
     // Mock quote — design uses a single rate of 7.2% at 18mo monthly.
     void amount; void termMonths; void cadence;
-    return { rate: 7.2, perPayment: NEXT_PAYMENT.amount, totalInterest: 913.60 };
+    return { rate: UNRUGD_RATE, perPayment: NEXT_PAYMENT.amount, totalInterest: 913.60 };
   },
   async sign() { return { txHash: '0x4a7b…1de2' }; },
   async pay(loanId) {

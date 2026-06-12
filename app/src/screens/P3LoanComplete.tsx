@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
+import { UNRUGD_RATE } from '@/data/quote';
 import {
   Chrome,
   Diamond,
@@ -120,7 +121,7 @@ export function P3LoanComplete() {
             </div>
             <Stat label="paid" value="$13,413" sub="18 of 18" />
             <Stat label="term" value="18 mo" sub="on time" />
-            <Stat label="rate" value="7.2%" sub="fixed" />
+            <Stat label="rate" value={`${UNRUGD_RATE}%`} sub="fixed" />
           </div>
         </div>
 
