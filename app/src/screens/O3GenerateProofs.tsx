@@ -224,30 +224,25 @@ export function O3GenerateProofs() {
 
   // "Continue when ready": this is where the composite credit score is REGISTERED with the credit
   // agency — register(id) seeds the subject's strike accumulator to the point at infinity — and the
-  // score is recorded. With a bank proof, the reputation attestation (in-circuit recursive UltraHonk
-  // verify + tier membership) is submitted FIRST, then record_attested_score, which has the agency
-  // verify (cross-contract agency -> reputation call) that the attestation note exists before
-  // inserting the score; runProving runs ops sequentially so the attestation has settled by the time
-  // record_attested_score reads it. Without a bank proof, the plain record_score path runs instead.
-  // Either way exactly one score-recording op records the same composite score, so O4's
-  // open_credit_line sum check is unaffected. The next screen (O4) opens the credit line, which
-  // reads this now-settled state. On success the ProvingModal close advances to the result.
+  // score is recorded. With a bank proof the order is: reputation attestation (in-circuit recursive
+  // UltraHonk verify + tier membership) FIRST, then register, then record_attested_score, which has
+  // the agency verify (cross-contract agency -> reputation call) that the attestation note exists
+  // before inserting the score; runProving runs ops sequentially so the attestation has settled by
+  // the time record_attested_score reads it. Without a bank proof, register + plain record_score
+  // run instead. Either way exactly one score-recording op records the same composite score, so
+  // O4's open_credit_line sum check is unaffected. The next screen (O4) opens the credit line,
+  // which reads this now-settled state. On success the ProvingModal close advances to the result.
   const handleContinue = async () => {
     const borrower = accounts.borrower;
     const id = borrower.address;
     const registerCall = creditAgency.methods.register(id);
-    const ops = [
-      {
-        label: 'Register with credit agency',
-        visibility: 'private' as const, // seeds the public strike accumulator to the point at infinity
-        profile: () => registerCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
-        send: () => registerCall.send({ from: borrower.address }),
-      },
-    ];
+    const ops = [];
 
-    // If a bank proof was generated, submit it to reputation.new_attestation, then record the score
-    // via record_attested_score (the agency checks the now-settled attestation note exists). (No
-    // extra block mining needed: the deploy flow already advanced past the tier-root delay.)
+    // If a bank proof was generated, submit it to reputation.new_attestation FIRST, then register,
+    // then record the score via record_attested_score (the agency checks the now-settled
+    // attestation note exists; registration only seeds the strike accumulator, which nothing reads
+    // until O4's open_credit_line, so it can follow the attestation). (No extra block mining
+    // needed: the deploy flow already advanced past the tier-root delay.)
     const rec = bankProof ? await loadBankAttestation() : null;
     const tier = rec ? tierTree.tiers.find((t) => t.threshold === rec.tier) : undefined;
     if (bankProof && rec && tier) {
@@ -262,11 +257,21 @@ export function O3GenerateProofs() {
         tier.siblingPath.map(Fr.fromHexString), // sibling_path ([Field; 8])
       );
       ops.push({
-        label: 'Reputation · verify attestation',
+        label: 'Credit score · verify attestation',
         visibility: 'private' as const,
         profile: () => attCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
         send: () => attCall.send({ from: borrower.address }),
       });
+    }
+
+    ops.push({
+      label: 'Register with credit agency',
+      visibility: 'private' as const, // seeds the public strike accumulator to the point at infinity
+      profile: () => registerCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
+      send: () => registerCall.send({ from: borrower.address }),
+    });
+
+    if (bankProof && rec && tier) {
       const recordAttestedCall = creditAgency.methods.record_attested_score(
         id,
         tierTree.sourceId,
@@ -290,7 +295,7 @@ export function O3GenerateProofs() {
 
     submittingRef.current = true;
     try {
-      await runProving('Finalising your reputation', ops);
+      await runProving('Finalising your credit score', ops);
     } catch {
       // surfaced in the modal; stay on the page (only nav on 'done')
     }

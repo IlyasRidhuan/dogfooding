@@ -6,6 +6,7 @@ pub contract Lending {
     use credit_agency_contract::CreditAgency;
 
     use aztec::macros::{
+        events::event,
         functions::{external, initializer, internal, only_self, view},
         notes::note,
         storage::storage,
@@ -31,11 +32,12 @@ pub contract Lending {
     // loops run to MAX_PAYMENTS and gate each iteration on `j < number_of_payments`.
     global MAX_PAYMENTS: u32 = 120;
     // Credit-limit mapping: a credit-agency score (FICO-style 300..850) maps linearly to a credit
-    // limit band ($500..$20,000), clamped + rounded to the nearest $100. See credit_limit_for_score.
+    // limit band ($1,000..$67,000), clamped + rounded to the nearest $100. The band makes the slope
+    // exactly $120/point, so e.g. score 417 -> $15,000. See credit_limit_for_score.
     global MIN_SCORE: u128 = 300;
     global MAX_SCORE: u128 = 850;
-    global MIN_LIMIT: u128 = 500;
-    global MAX_LIMIT: u128 = 20_000;
+    global MIN_LIMIT: u128 = 1_000;
+    global MAX_LIMIT: u128 = 67_000;
     // Loan statuses
     global GOOD_STANDING: u8 = 0;
     global CLOSED: u8 = 1;
@@ -43,6 +45,10 @@ pub contract Lending {
     global CURED: u8 = 3;
     global DEFAULT: u8 = 4;
     global DEFAULT_GRACE_SECS: u64 = 30 * 86_400; // overdue past the due date this long -> default-able
+    // DEMO ONLY: when true, mark_loan_late / mark_default skip their timestamp gates (overdue /
+    // grace-period checks), so standing transitions can be exercised without warping the sandbox
+    // clock. The STATUS gates stay enforced. Set false for anything resembling production.
+    global DISABLE_TIME_CHECKS: bool = true;
 
     #[derive(Eq, Packable, Serialize, Deserialize)]
     pub struct LoanTerms {
@@ -94,12 +100,31 @@ pub contract Lending {
         loan_status: u8,
     }
 
-    #[derive(Eq, Packable)]
+    #[derive(Deserialize, Eq, Packable, Serialize)]
     pub struct LoanStatusPublic {
         // When the next payment is due
         next_heartbeat_ts: u64,
         /// GOOD_STANDING / LATE
         loan_status: u8,
+    }
+
+    /// Public marker that a loan exists. Emitted once per draw_down so off-chain readers (the
+    /// lender's loan book) can enumerate loan ids -- the loan_status map alone is not iterable.
+    /// Deliberately carries ONLY the id and first due time: the terms stay private to the borrower.
+    #[event]
+    struct LoanOpened {
+        loan_id: Field,
+        next_payment_ts: u64,
+    }
+
+    /// Emitted on every public status transition (repayment heartbeat, late, cured, closed,
+    /// default) so off-chain readers (the lender's loan book) can track standing without
+    /// re-walking storage. Same privacy stance as LoanOpened: id + timing only, no terms.
+    #[event]
+    struct LoanStatusChanged {
+        loan_id: Field,
+        loan_status: u8,
+        next_heartbeat_ts: u64,
     }
 
     #[storage]
@@ -140,7 +165,16 @@ pub contract Lending {
     fn set_loan_status(loan_id: Field, next_heartbeat_ts: u64) {
         self.storage.loan_status.at(loan_id).write(
             LoanStatusPublic { next_heartbeat_ts, loan_status: GOOD_STANDING },
-        )
+        );
+        self.emit(LoanOpened { loan_id, next_payment_ts: next_heartbeat_ts });
+    }
+
+    /// Current public status mirror for a loan: when the next payment is due + standing.
+    /// Anyone (e.g. the lender's loan book) can read this; the terms remain private.
+    #[external("public")]
+    #[view]
+    fn get_loan_status(loan_id: Field) -> pub LoanStatusPublic {
+        self.storage.loan_status.at(loan_id).read()
     }
 
     #[external("public")]
@@ -159,6 +193,11 @@ pub contract Lending {
             s.next_heartbeat_ts = next_heartbeat_ts;
         }
         self.storage.loan_status.at(loan_id).write(s);
+        self.emit(LoanStatusChanged {
+            loan_id,
+            loan_status: s.loan_status,
+            next_heartbeat_ts: s.next_heartbeat_ts,
+        });
     }
 
     #[external("public")]
@@ -166,9 +205,16 @@ pub contract Lending {
         let mut s = self.storage.loan_status.at(loan_id).read();
         assert(s.next_heartbeat_ts != 0, "unknown loan");
         assert(s.loan_status == GOOD_STANDING, "not markable");
-        assert(self.context.timestamp() > s.next_heartbeat_ts, "not overdue yet");
+        if !DISABLE_TIME_CHECKS {
+            assert(self.context.timestamp() > s.next_heartbeat_ts, "not overdue yet");
+        }
         s.loan_status = LATE;
         self.storage.loan_status.at(loan_id).write(s);
+        self.emit(LoanStatusChanged {
+            loan_id,
+            loan_status: s.loan_status,
+            next_heartbeat_ts: s.next_heartbeat_ts,
+        });
     }
 
     #[external("public")]
@@ -177,12 +223,19 @@ pub contract Lending {
         assert(s.next_heartbeat_ts != 0, "unknown loan");
         let active = (s.loan_status == GOOD_STANDING) | (s.loan_status == LATE);
         assert(active, "not markable");
-        assert(
-            self.context.timestamp() > s.next_heartbeat_ts + DEFAULT_GRACE_SECS,
-            "not in default yet",
-        );
+        if !DISABLE_TIME_CHECKS {
+            assert(
+                self.context.timestamp() > s.next_heartbeat_ts + DEFAULT_GRACE_SECS,
+                "not in default yet",
+            );
+        }
         s.loan_status = DEFAULT;
         self.storage.loan_status.at(loan_id).write(s);
+        self.emit(LoanStatusChanged {
+            loan_id,
+            loan_status: s.loan_status,
+            next_heartbeat_ts: s.next_heartbeat_ts,
+        });
         // NOTE: pool write-down deliberately omitted for now (we're only identifying the default).
     }
 
@@ -669,12 +722,13 @@ pub contract Lending {
     /// against the TS mirror (app/src/data/creditScore.ts).
     #[test]
     fn credit_limit_mapping_clamps_and_scales() {
-        assert(credit_limit_for_score(300) == 500, "min score -> min limit");
-        assert(credit_limit_for_score(850) == 20000, "max score -> max limit");
-        assert(credit_limit_for_score(200) == 500, "below min clamps to min limit");
-        assert(credit_limit_for_score(1000) == 20000, "above max clamps to max limit");
-        assert(credit_limit_for_score(575) == 10300, "midpoint scales + rounds to nearest 100");
-        assert(credit_limit_for_score(724) == 15500, "matches the TS mirror");
+        assert(credit_limit_for_score(300) == 1000, "min score -> min limit");
+        assert(credit_limit_for_score(850) == 67000, "max score -> max limit");
+        assert(credit_limit_for_score(200) == 1000, "below min clamps to min limit");
+        assert(credit_limit_for_score(1000) == 67000, "above max clamps to max limit");
+        assert(credit_limit_for_score(417) == 15000, "score 417 -> exactly 15k (demo pin)");
+        assert(credit_limit_for_score(575) == 34000, "midpoint scales + rounds to nearest 100");
+        assert(credit_limit_for_score(724) == 51900, "matches the TS mirror");
     }
 
 }

@@ -163,7 +163,7 @@ export function P3LoanComplete() {
           </div>
 
           <div style={{ border: `1px solid ${T.rule}`, padding: 18, display: 'flex', flexDirection: 'column' }}>
-            <SectionOpener label="Reputation" />
+            <SectionOpener label="Credit score" />
             <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 10 }}>
               <span
                 style={{

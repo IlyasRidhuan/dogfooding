@@ -165,7 +165,7 @@ export function DashboardScreen() {
           </div>
 
           <div style={{ border: `1px solid ${T.rule}`, padding: 18 }}>
-            <SectionOpener label="Your reputation" />
+            <SectionOpener label="Your credit score" />
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: 10 }}>
               <span
                 style={{

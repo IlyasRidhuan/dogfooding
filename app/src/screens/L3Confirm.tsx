@@ -169,7 +169,7 @@ export function L3Confirm() {
             {/* <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
               <Solid size={12} color={T.text} hollow style={{ marginTop: 3 }} />
               <span style={{ fontFamily: F.text, fontSize: 12, color: T.stone, lineHeight: 1.5 }}>
-                I have read and agree to the loan agreement. I understand that failure to repay damages my reputation
+                I have read and agree to the loan agreement. I understand that failure to repay damages my credit score
                 and will be visible to future lenders on UNRUGD.
               </span>
             </div> */}

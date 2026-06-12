@@ -17,12 +17,13 @@ type Props = {
 const BORROWER_NAV = [
   { key: 'borrow',     path: '/borrow' },
   { key: 'loans',      path: '/loans' },
-  { key: 'reputation', path: '/reputation' },
+  // key stays 'reputation' (screens reference it via navActive); the user sees "credit score".
+  { key: 'reputation', path: '/credit-score', label: 'credit score' },
 ];
 const LENDER_NAV = [
   { key: 'pool',     path: '/pool' },
   { key: 'deposits', path: '/pool/deposit' },
-  { key: 'activity', path: '/pool' },
+  { key: 'activity', path: '/pool/loans' },
 ];
 
 export function Chrome({ tab, url, navActive = 'loans', persona = 'borrower', children }: Props) {
@@ -137,7 +138,7 @@ export function Chrome({ tab, url, navActive = 'loans', persona = 'borrower', ch
         <PersonaToggle persona={persona} />
 
         <div style={{ display: 'flex', gap: 22, height: '100%', alignItems: 'center' }}>
-          {navItems.map(({ key, path }) => (
+          {navItems.map(({ key, path, label }: { key: string; path: string; label?: string }) => (
             <button
               key={key}
               onClick={() => nav(path)}
@@ -156,7 +157,7 @@ export function Chrome({ tab, url, navActive = 'loans', persona = 'borrower', ch
                 borderBottom: key === navActive ? `2px solid ${T.text}` : '2px solid transparent',
               }}
             >
-              {key}
+              {label ?? key}
             </button>
           ))}
         </div>

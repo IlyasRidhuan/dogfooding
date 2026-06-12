@@ -2,14 +2,15 @@
  * (lending_contract/src/main.nr `credit_limit_for_score`). Keep in lockstep: same clamp, same
  * integer math (multiply before dividing, floor), same round-to-nearest-100.
  *
- * A credit-agency score (FICO-style 300..850) maps linearly to a credit-limit band ($500..$20,000):
+ * A credit-agency score (FICO-style 300..850) maps linearly to a credit-limit band
+ * ($1,000..$67,000 -- exactly $120/point, so score 417 -> $15,000):
  *   limit = MIN_LIMIT + (score - MIN_SCORE) * (MAX_LIMIT - MIN_LIMIT) / (MAX_SCORE - MIN_SCORE)
  */
 
 export const MIN_SCORE = 300;
 export const MAX_SCORE = 850;
-export const MIN_LIMIT = 500;
-export const MAX_LIMIT = 20_000;
+export const MIN_LIMIT = 1_000;
+export const MAX_LIMIT = 67_000;
 
 /** Maps a credit score to its credit limit (whole token units), clamped + rounded to nearest $100.
  *  Integer arithmetic mirrors the Noir u128 math exactly. */

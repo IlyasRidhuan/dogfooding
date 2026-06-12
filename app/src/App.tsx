@@ -14,6 +14,7 @@ import { ReputationRoute } from './screens/ReputationRoute';
 import { LE1PoolDetail } from './screens/LE1PoolDetail';
 import { DepositScreen } from './screens/DepositScreen';
 import { WithdrawScreen } from './screens/WithdrawScreen';
+import { LenderLoanBookScreen } from './screens/LenderLoanBookScreen';
 import { LenderOverviewScreen } from './screens/LenderOverviewScreen';
 
 export function App() {
@@ -35,13 +36,14 @@ export function App() {
       <Route path="/loans/:loanId/pay" element={<PayScreen />} />
       <Route path="/loans/:loanId/pay/done" element={<ReceiptScreen />} />
       <Route path="/loans/:loanId/closed" element={<P3LoanComplete />} />
-      <Route path="/reputation" element={<ReputationRoute />} />
+      <Route path="/credit-score" element={<ReputationRoute />} />
 
       {/* Lender */}
       <Route path="/pool" element={<LenderOverviewScreen />} />
       <Route path="/pool/usdc" element={<LE1PoolDetail />} />
       <Route path="/pool/deposit" element={<DepositScreen />} />
       <Route path="/pool/withdraw" element={<WithdrawScreen />} />
+      <Route path="/pool/loans" element={<LenderLoanBookScreen />} />
     </Routes>
   );
 }

@@ -68,7 +68,7 @@ export function O1Landing() {
               maxWidth: 460,
             }}
           >
-            UNRUGD underwrites you on reputation, not collateral. Bring proof of who you are and how you've behaved,
+            UNRUGD underwrites you on your credit score, not collateral. Bring proof of who you are and how you've behaved,
             and we will quote you a rate. Nothing you share is revealed on-chain.
           </p>
           <div style={{ marginTop: 32, display: 'flex', gap: 12 }}>
@@ -146,7 +146,7 @@ export function O1Landing() {
               maxWidth: 320,
             }}
           >
-            "Reputation is the only collateral that compounds."
+            "A credit score is the only collateral that compounds."
           </div>
           <div
             style={{

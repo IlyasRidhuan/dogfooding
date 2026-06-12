@@ -474,6 +474,7 @@ export function LenderOverviewScreen() {
             <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
               <PrimaryBtn onClick={() => nav('/pool/deposit')}>Deposit funds</PrimaryBtn>
               <GhostBtn onClick={() => nav('/pool/withdraw')}>Withdraw</GhostBtn>
+              <GhostBtn onClick={() => nav('/pool/loans')}>Loan book</GhostBtn>
             </div>
           </div>
 

@@ -2,11 +2,9 @@ import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, Solid, Stepper, StepFooter } from '@/components';
-import { SOURCES } from '@/data/sources';
+import { IDENTITY_WEIGHT, MAX_WEIGHTS, SOURCES } from '@/data/sources';
+import { creditLimitForScore, scoreFromWeights } from '@/data/creditScore';
 import { useApplicationState } from '@/state/ApplicationState';
-
-const IDENTITY_WEIGHT = 5;
-const PT_VALUE = 233; // est. limit ≈ $233 per weight point
 
 export function O2ConnectChecklist() {
   const nav = useNavigate();
@@ -19,7 +17,9 @@ export function O2ConnectChecklist() {
     () => optional.filter((s) => picked.has(s.key)).reduce((sum, s) => sum + s.weight, 0),
     [picked, optional]
   );
-  const estLimit = (IDENTITY_WEIGHT + pickedWeight) * PT_VALUE;
+  // Same weights -> score -> limit pipeline the rest of the flow uses (O3 records the score, the
+  // contract derives the limit), so the estimate here equals what O4 actually reveals.
+  const estLimit = creditLimitForScore(scoreFromWeights(IDENTITY_WEIGHT + pickedWeight, MAX_WEIGHTS));
 
   return (
     <Chrome tab="UNRUGD — pick your sources" url="unrugd.xyz/apply/sources" navActive="borrow">

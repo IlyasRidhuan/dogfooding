@@ -8,7 +8,7 @@ import { R3NextTier } from './R3NextTier';
  * unchanged from their 460×560 specifications. */
 export function ReputationRoute() {
   return (
-    <Chrome tab="UNRUGD — your reputation" url="unrugd.xyz/reputation" navActive="reputation">
+    <Chrome tab="UNRUGD — your credit score" url="unrugd.xyz/credit-score" navActive="reputation">
       <div
         style={{
           padding: '24px 48px',

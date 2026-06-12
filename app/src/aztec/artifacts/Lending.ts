@@ -13,6 +13,18 @@ import LendingContractArtifactJson from '../../../../contracts/lending_pool/targ
 export const LendingContractArtifact = loadContractArtifact(LendingContractArtifactJson as NoirCompiledContract);
 
 
+      export type LoanStatusChanged = {
+        loan_id: FieldLike
+loan_status: (bigint | number)
+next_heartbeat_ts: (bigint | number)
+      }
+    
+
+      export type LoanOpened = {
+        loan_id: FieldLike
+next_payment_ts: (bigint | number)
+      }
+    
 
 /**
  * Type-safe interface for contract Lending;
@@ -137,6 +149,9 @@ credit_agency: {
     /** get_credit_limit(owner: struct) */
     get_credit_limit: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** get_loan_status(loan_id: field) */
+    get_loan_status: ((loan_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** get_repayment_receipts(owner: struct) */
     get_repayment_receipts: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
@@ -162,5 +177,66 @@ credit_agency: {
     sync_state: ((scope: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
   };
 
+  
+    public static get events(): { LoanStatusChanged: {abiType: AbiType, eventSelector: EventSelector, fieldNames: string[] }, LoanOpened: {abiType: AbiType, eventSelector: EventSelector, fieldNames: string[] } } {
+    return {
+      LoanStatusChanged: {
+        abiType: {
+    "kind": "struct",
+    "fields": [
+        {
+            "name": "loan_id",
+            "type": {
+                "kind": "field"
+            }
+        },
+        {
+            "name": "loan_status",
+            "type": {
+                "kind": "integer",
+                "sign": "unsigned",
+                "width": 8
+            }
+        },
+        {
+            "name": "next_heartbeat_ts",
+            "type": {
+                "kind": "integer",
+                "sign": "unsigned",
+                "width": 64
+            }
+        }
+    ],
+    "path": "Lending::LoanStatusChanged"
+},
+        eventSelector: EventSelector.fromString("0x5c9cb201"),
+        fieldNames: ["loan_id","loan_status","next_heartbeat_ts"],
+      },
+LoanOpened: {
+        abiType: {
+    "kind": "struct",
+    "fields": [
+        {
+            "name": "loan_id",
+            "type": {
+                "kind": "field"
+            }
+        },
+        {
+            "name": "next_payment_ts",
+            "type": {
+                "kind": "integer",
+                "sign": "unsigned",
+                "width": 64
+            }
+        }
+    ],
+    "path": "Lending::LoanOpened"
+},
+        eventSelector: EventSelector.fromString("0x391e0f72"),
+        fieldNames: ["loan_id","next_payment_ts"],
+      }
+    };
+  }
   
 }
