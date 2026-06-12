@@ -8,10 +8,9 @@ pub contract CreditAgency {
         notes::note,
         storage::storage,
     };
-    use aztec::messages::message_delivery::MessageDelivery;
+    use aztec::messages::delivery::MessageDelivery;
     use aztec::protocol::{
         address::AztecAddress,
-        point::Point,
         traits::{Deserialize, FromField, Packable, Serialize, ToField},
     };
     use aztec::state_vars::{Map, Owned, PrivateSet, PublicImmutable, PublicMutable, StateVariable};
@@ -51,7 +50,7 @@ pub contract CreditAgency {
         // the raw subject id ever appearing in public calldata. Seeded to the point at infinity by
         // `register`; each strike adds pedersen_commitment([value, randomness]) (fixed NUMS
         // generators -> binding, so strikes can't be hidden).
-        strikes_accumulator: Map<Field, PublicMutable<Point, Context>, Context>,
+        strikes_accumulator: Map<Field, PublicMutable<EmbeddedCurvePoint, Context>, Context>,
         // subject id -> registered marker. Set once (prevents re-registration resetting the
         // accumulator and thereby wiping strikes).
         registered: Map<Field, PublicImmutable<bool, Context>, Context>,
@@ -96,7 +95,7 @@ pub contract CreditAgency {
     /// The strike-accumulator point for a subject, by SUBJECT COMMITMENT (H(agency_id)).
     #[external("public")]
     #[view]
-    fn get_commitment(subject_commitment: Field) -> Point {
+    fn get_commitment(subject_commitment: Field) -> pub EmbeddedCurvePoint {
         self.storage.strikes_accumulator.at(subject_commitment).read()
     }
 
@@ -108,7 +107,7 @@ pub contract CreditAgency {
     fn assert_commitment_match(subject_commitment: Field, commitment: EmbeddedCurvePoint) {
         assert_eq(
             commitment,
-            self.storage.strikes_accumulator.at(subject_commitment).read().to_embedded(),
+            self.storage.strikes_accumulator.at(subject_commitment).read(),
         );
     }
 
@@ -143,7 +142,7 @@ pub contract CreditAgency {
         // matching the strike completion + assert_score read side.
         self.storage.registered.at(owner_id).initialize(true);
         let subject_commitment = compute_partial_commitment(owner_id);
-        self.storage.strikes_accumulator.at(subject_commitment).write(Point::point_at_infinity());
+        self.storage.strikes_accumulator.at(subject_commitment).write(EmbeddedCurvePoint::point_at_infinity());
     }
 
     // -------------------------------------------------------------------------------------------
@@ -202,8 +201,8 @@ pub contract CreditAgency {
         // Advance the public accumulator so the note can never be omitted in assert_score.
         let current = self.storage.strikes_accumulator.at(subject_commitment).read();
         let updated =
-            current.to_embedded() + pedersen_commitment([strike_value as Field, randomness]);
-        self.storage.strikes_accumulator.at(subject_commitment).write(Point::from(updated));
+            current + pedersen_commitment([strike_value as Field, randomness]);
+        self.storage.strikes_accumulator.at(subject_commitment).write(updated);
     }
 
     /// File a strike against a registered subject by adding a Pedersen commitment to its accumulator.
@@ -217,8 +216,8 @@ pub contract CreditAgency {
         // strike total (no equivocation by the subject). Homomorphic: the sum of per-strike
         // commitments equals pedersen_commitment([sum value, sum randomness]).
         let commitment = pedersen_commitment([strike_value as Field, randomness]);
-        let updated = current.to_embedded() + commitment;
-        self.storage.strikes_accumulator.at(subject_commitment).write(Point::from(updated));
+        let updated = current + commitment;
+        self.storage.strikes_accumulator.at(subject_commitment).write(updated);
     }
 
     // -------------------------------------------------------------------------------------------
@@ -328,7 +327,7 @@ pub contract CreditAgency {
             .scores
             .at(owner)
             .insert(CreditScoreNote { id, reputation_source_id, score })
-            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+            .deliver(MessageDelivery::onchain_constrained());
     }
 
     /// Record a private creditworthiness score that is BACKED by a reputation attestation: verifies with
@@ -344,7 +343,7 @@ pub contract CreditAgency {
             .scores
             .at(owner)
             .insert(CreditScoreNote { id, reputation_source_id, score })
-            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+            .deliver(MessageDelivery::onchain_constrained());
     }
 
     /// Read the caller's credit-score notes off-chain, via the PXE's discovered notes (utility, not

@@ -4,7 +4,7 @@ mod reputation_note;
 #[aztec]
 pub contract Reputation {
     use aztec::macros::{functions::{external, initializer, only_self, view}, storage::storage};
-    use aztec::messages::message_delivery::MessageDelivery;
+    use aztec::messages::delivery::MessageDelivery;
     use aztec::note::{note_getter_options::NoteGetterOptions, note_interface::NoteProperties};
     use aztec::protocol::{
         address::AztecAddress,
@@ -86,7 +86,7 @@ pub contract Reputation {
         );
 
         // Genesis guard: deterministic per (identity, source). Repeated new_attestation calls collides.
-        self.context.push_nullifier(compute_unique_source_nullifier(
+        self.context.push_nullifier_unsafe(compute_unique_source_nullifier(
             secret_reputation_id,
             reputation_source_id,
         ));
@@ -98,7 +98,7 @@ pub contract Reputation {
             .reputation_notes
             .at(owner)
             .insert(ReputationNote::new(secret_reputation_id, reputation_source_id))
-            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+            .deliver(MessageDelivery::onchain_constrained());
     }
 
     // Re-attest: consume the existing note for this (identity, source) and create a new one
@@ -152,7 +152,7 @@ pub contract Reputation {
             .reputation_notes
             .at(owner)
             .insert(ReputationNote::new(secret_reputation_id, reputation_source_id))
-            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+            .deliver(MessageDelivery::onchain_constrained());
     }
 
     /// Asserts `owner` holds a live attestation note for `reputation_source_id`. Called by the credit

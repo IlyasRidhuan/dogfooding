@@ -118,10 +118,10 @@ export interface CiphertextProof {
   timings: { witnessMs: number; proveMs: number; vkBuildMs: number; verifyMs: number; totalMs: number };
 }
 
-// Field counts the reputation contract's fixed-size arrays require (bb v4.3.0): ULTRA_VK_LENGTH = 115,
-// RECURSIVE_ZK_PROOF_LENGTH = 500.
+// Field counts the reputation contract's fixed-size arrays require (bb v5): ULTRA_VK_LENGTH = 115,
+// RECURSIVE_ZK_PROOF_LENGTH = 458 (450 proof fields + 8).
 const VK_FIELD_COUNT = 115;
-const ZK_PROOF_FIELD_COUNT = 500;
+const ZK_PROOF_FIELD_COUNT = 458;
 
 // bb.js proof settings for the 'noir-recursive' verifierTarget (mirrors getProofSettingsFromOptions).
 // Used by the low-level fast-prove path below; must match the option passed everywhere else here.
@@ -226,11 +226,11 @@ export async function proveCiphertextInPage(
   // deploy can't set the headers it's false (=> 1 thread, correct but slower).
   const threads = self.crossOriginIsolated ? navigator.hardwareConcurrency || 4 : 1;
   console.log(`[proveCiphertext] crossOriginIsolated=${self.crossOriginIsolated} threads=${threads}`);
-  const api = await Barretenberg.new({ threads });
-
-  // CRS sizing: the two-window partial-decrypt build is 1,031,895 gates — UNDER 2^20 (1,048,576), so it
-  // rounds up to a 2^20 subgroup and bb.js's default CRS (getDefaultSrsSize() = 2^20 in the browser) is
-  // exactly large enough. If the circuit ever exceeds 2^20 again, add `await api.initSRSChonk(2 ** 21)`.
+  // CRS sizing: the ~1,031,895-gate circuit rounds up to a 2^20 subgroup and needs a CRS of 2^20
+  // (1,048,576) points. v5 bb.js's default `getDefaultSrsSize()` is SMALLER (2^19 = 524288, a mobile-
+  // memory heuristic), so the default under-allocates and the prover throws "too many points in
+  // MemBn254CrsFactory 524288 vs 1048576". Pin srsSize to 2^20 (Barretenberg.new -> initSRSChonk).
+  const api = await Barretenberg.new({ threads, srsSize: 2 ** 20 });
 
   const backend = new UltraHonkBackend(circuit.bytecode, api);
   const opts = { verifierTarget: 'noir-recursive' as const };

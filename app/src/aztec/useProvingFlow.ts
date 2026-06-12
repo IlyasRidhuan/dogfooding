@@ -125,14 +125,20 @@ export function useProvingFlow() {
           let steps: ProvingStepView[];
           try {
             const prof = await ops[i].profile();
-            steps = prof.executionSteps.map((es) => ({
-              name: es.functionName,
-              kind: isKernel(es.functionName) ? 'kernel' : 'app',
+            const es = (prof as ProfileLike).executionSteps ?? [];
+            console.debug(
+              `[proving] ${ops[i].label}: profiled ${es.length} steps`,
+              es.map((s) => s.functionName),
+            );
+            steps = es.map((s) => ({
+              name: s.functionName,
+              kind: isKernel(s.functionName) ? 'kernel' : 'app',
               status: 'pending' as const,
-              gateCount: es.gateCount,
+              gateCount: s.gateCount,
             }));
-            if (steps.length === 0) throw new Error('no steps');
-          } catch {
+            if (steps.length === 0) throw new Error('profile returned no executionSteps');
+          } catch (e) {
+            console.warn(`[proving] profile failed for ${ops[i].label} — single-row fallback:`, e);
             steps = [{ name: ops[i].label, kind: 'app', status: 'pending' }];
           }
           setState((s) => {

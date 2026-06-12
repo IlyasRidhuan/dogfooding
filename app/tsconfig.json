@@ -17,7 +17,21 @@
     "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true,
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@aztec/aztec.js/abi": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/abi.d.ts"],
+      "@aztec/aztec.js/addresses": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/addresses.d.ts"],
+      "@aztec/aztec.js/authorization": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/authorization.d.ts"],
+      "@aztec/aztec.js/contracts": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/contract.d.ts"],
+      "@aztec/aztec.js/events": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/events.d.ts"],
+      "@aztec/aztec.js/fields": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/fields.d.ts"],
+      "@aztec/aztec.js/keys": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/keys.d.ts"],
+      "@aztec/aztec.js/node": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/node.d.ts"],
+      "@aztec/aztec.js/wallet": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/wallet.d.ts"],
+      "@aztec/accounts/testing": ["../../aztec-packages-private/yarn-project/accounts/dest/testing/index.d.ts"],
+      "@aztec/wallets/embedded": ["../../aztec-packages-private/yarn-project/wallets/dest/embedded/entrypoints/browser.d.ts"],
+      "@aztec/bb.js": ["../../aztec-packages-private/barretenberg/ts/dest/browser/index.d.ts"],
+      "@aztec/noir-acvm_js": ["../../aztec-packages-private/noir/packages/acvm_js/web/acvm_js.d.ts"],
+      "@aztec/noir-noirc_abi": ["../../aztec-packages-private/noir/packages/noirc_abi/web/noirc_abi_wasm.d.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

@@ -11,7 +11,7 @@ pub contract Lending {
         notes::note,
         storage::storage,
     };
-    use aztec::messages::message_delivery::MessageDelivery;
+    use aztec::messages::delivery::MessageDelivery;
     use aztec::note::{
         constants::MAX_NOTES_PER_PAGE, note_getter_options::NoteGetterOptions,
         note_interface::NoteProperties, note_viewer_options::NoteViewerOptions,
@@ -294,7 +294,7 @@ pub contract Lending {
         let limit = credit_limit_for_score(score);
         let initial_note = CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: 1 };
         self.storage.credit_lines.at(owner).initialize(initial_note).deliver(
-            MessageDelivery.ONCHAIN_CONSTRAINED,
+            MessageDelivery::onchain_constrained(),
         );
     }
 
@@ -327,7 +327,7 @@ pub contract Lending {
                     status: note.status,
                 }
             })
-            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+            .deliver(MessageDelivery::onchain_constrained());
         // Validate terms + enforce divisibility at creation time. The figures are
         // discarded here -- they are recomputed on repay rather than persisted, so
         // the loan note stays within the protocol's max packed length.
@@ -348,7 +348,7 @@ pub contract Lending {
                     loan_status: 0,
                 },
             )
-            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+            .deliver(MessageDelivery::onchain_constrained());
         // Call the token contract to send from the public pool balance to the private user account
         let vault_addr = self.storage.vault_contract.read();
         self.call(Vault::at(vault_addr).disburse_loan(owner, loan_terms.principal));
@@ -411,7 +411,7 @@ pub contract Lending {
                         status: credit_line.status,
                     }
                 })
-                .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+                .deliver(MessageDelivery::onchain_constrained());
             // Make repayment receipt
             let new_note = RepaymentReceipt {
                 owner_id,
@@ -420,7 +420,7 @@ pub contract Lending {
                 loan_status: note.loan_status,
             };
             self.storage.repayment_receipts.at(owner).insert(new_note).deliver(
-                MessageDelivery.ONCHAIN_CONSTRAINED,
+                MessageDelivery::onchain_constrained(),
             );
             self.enqueue_self.update_loan_status(loan_id, 0, true);
         } else {
@@ -433,7 +433,7 @@ pub contract Lending {
                 loan_status: note.loan_status,
             };
             self.storage.active_loans.at(owner).insert(new_note).deliver(
-                MessageDelivery.ONCHAIN_CONSTRAINED,
+                MessageDelivery::onchain_constrained(),
             );
             // + 2 because current_payment_count is before this increment, so after this payment count is + 1 and the next payment is due at +2
             let next_due = note.starting_timestamp

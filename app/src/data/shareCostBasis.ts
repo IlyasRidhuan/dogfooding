@@ -67,8 +67,8 @@ const isPrivateMagic = (a: unknown) =>
 interface TransferLog {
   event: Transfer;
   txHash: string;
-  /** Branded BlockNumber straight from log metadata — passable to getBlockHeader as-is. */
-  blockNumber: Parameters<ReturnType<typeof getNode>['getBlockHeader']>[0];
+  /** Branded BlockNumber straight from log metadata — passable to getBlockData as-is. */
+  blockNumber: Parameters<ReturnType<typeof getNode>['getBlockData']>[0];
   blockNumberValue: number;
 }
 
@@ -97,9 +97,9 @@ const blockTsCache = new Map<number, number>();
 async function blockTimestamp(log: TransferLog): Promise<number | null> {
   const cached = blockTsCache.get(log.blockNumberValue);
   if (cached !== undefined) return cached;
-  const header = await getNode().getBlockHeader(log.blockNumber);
-  if (!header) return null;
-  const ts = Number(header.globalVariables.timestamp); // unix seconds
+  const blockData = await getNode().getBlockData(log.blockNumber);
+  if (!blockData) return null;
+  const ts = Number(blockData.header.globalVariables.timestamp); // unix seconds
   blockTsCache.set(log.blockNumberValue, ts);
   return ts;
 }

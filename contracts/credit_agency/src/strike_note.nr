@@ -18,7 +18,7 @@ use aztec::{
     macros::notes::custom_note,
     messages::{
         logs::partial_note::encode_partial_note_private_message,
-        message_delivery::{do_private_message_delivery, MessageDelivery},
+        delivery::{do_private_message_delivery, MessageDelivery},
     },
     note::{note_interface::{NoteHash, NoteType}, utils::compute_note_nullifier},
     protocol::{
@@ -64,8 +64,8 @@ impl NoteHash for StrikeNote {
         owner: AztecAddress,
         note_hash_for_nullification: Field,
     ) -> Field {
-        let owner_npk_m = get_public_keys(owner).npk_m;
-        let secret = context.request_nhk_app(owner_npk_m.hash());
+        let owner_npk_m_hash = get_public_keys(owner).npk_m_hash;
+        let secret = context.request_nhk_app(owner_npk_m_hash);
         compute_note_nullifier(note_hash_for_nullification, [secret])
     }
 
@@ -75,8 +75,8 @@ impl NoteHash for StrikeNote {
         note_hash_for_nullification: Field,
     ) -> Option<Field> {
         try_get_public_keys(owner).map(|public_keys| {
-            let owner_npk_m = public_keys.npk_m;
-            let secret = get_nhk_app(owner_npk_m.hash());
+            let owner_npk_m_hash = public_keys.npk_m_hash;
+            let secret = get_nhk_app(owner_npk_m_hash);
             compute_note_nullifier(note_hash_for_nullification, [secret])
         })
     }
@@ -159,11 +159,11 @@ impl PartialNote {
             },
             Option::none(),
             recipient,
-            MessageDelivery.ONCHAIN_UNCONSTRAINED,
+            MessageDelivery::onchain_unconstrained(),
         );
 
         let partial_note = PartialNote { id: commitment };
-        context.push_nullifier(partial_note.compute_validity_commitment(completer, nonce));
+        context.push_nullifier_unsafe(partial_note.compute_validity_commitment(completer, nonce));
         partial_note
     }
 
