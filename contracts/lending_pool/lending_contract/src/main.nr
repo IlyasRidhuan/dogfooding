@@ -34,10 +34,15 @@ pub contract Lending {
     // Credit-limit mapping: a credit-agency score (FICO-style 300..850) maps linearly to a credit
     // limit band ($1,000..$67,000), clamped + rounded to the nearest $100. The band makes the slope
     // exactly $120/point, so e.g. score 417 -> $15,000. See credit_limit_for_score.
+    // Amounts are 4-decimal BASE UNITS ($1 = 10_000), so the band + rounding are scaled by 10^4:
+    // $1,000 = 10_000_000, $67,000 = 670_000_000, "nearest $100" = nearest 1_000_000 base units.
+    // The limit must stay in the SAME base units as draw_down principals so the gate compares like
+    // for like. The app mirror (creditScore.ts) keeps the band in display dollars; on-chain ÷10^4
+    // recovers it (see fetchCreditLimit).
     global MIN_SCORE: u128 = 300;
     global MAX_SCORE: u128 = 850;
-    global MIN_LIMIT: u128 = 1_000;
-    global MAX_LIMIT: u128 = 67_000;
+    global MIN_LIMIT: u128 = 10_000_000; // $1,000 in 4dp base units
+    global MAX_LIMIT: u128 = 670_000_000; // $67,000 in 4dp base units
     // Loan statuses
     global GOOD_STANDING: u8 = 0;
     global CLOSED: u8 = 1;
@@ -513,8 +518,8 @@ pub contract Lending {
             score
         };
         let raw = MIN_LIMIT + (s - MIN_SCORE) * (MAX_LIMIT - MIN_LIMIT) / (MAX_SCORE - MIN_SCORE);
-        // Round to the nearest 100.
-        ((raw + 50) / 100) * 100
+        // Round to the nearest $100 == 1_000_000 base units (4dp scaling of the old "nearest 100").
+        ((raw + 500_000) / 1_000_000) * 1_000_000
     }
 
     /// Periodic interest rate i = (apr / 10_000) * (payment_freq / year), scaled by RATE_SCALE.
@@ -789,13 +794,14 @@ pub contract Lending {
     /// against the TS mirror (app/src/data/creditScore.ts).
     #[test]
     fn credit_limit_mapping_clamps_and_scales() {
-        assert(credit_limit_for_score(300) == 1000, "min score -> min limit");
-        assert(credit_limit_for_score(850) == 67000, "max score -> max limit");
-        assert(credit_limit_for_score(200) == 1000, "below min clamps to min limit");
-        assert(credit_limit_for_score(1000) == 67000, "above max clamps to max limit");
-        assert(credit_limit_for_score(417) == 15000, "score 417 -> exactly 15k (demo pin)");
-        assert(credit_limit_for_score(575) == 34000, "midpoint scales + rounds to nearest 100");
-        assert(credit_limit_for_score(724) == 51900, "matches the TS mirror");
+        // Limits are 4dp base units: the old whole-dollar pins ×10^4.
+        assert(credit_limit_for_score(300) == 10_000_000, "min score -> min limit ($1,000)");
+        assert(credit_limit_for_score(850) == 670_000_000, "max score -> max limit ($67,000)");
+        assert(credit_limit_for_score(200) == 10_000_000, "below min clamps to min limit");
+        assert(credit_limit_for_score(1000) == 670_000_000, "above max clamps to max limit");
+        assert(credit_limit_for_score(417) == 150_000_000, "score 417 -> exactly $15k (demo pin)");
+        assert(credit_limit_for_score(575) == 340_000_000, "midpoint scales + rounds to nearest $100");
+        assert(credit_limit_for_score(724) == 519_000_000, "matches the TS mirror");
     }
 
 }

@@ -13,6 +13,7 @@ import type { LoanStatus } from '@/tokens';
 import type { Loan } from './types';
 import { computeSchedule, principalPaidAfter, paymentSplit } from './loanSchedule';
 import { getLoanLabel } from './loanLabels';
+import { baseUnitsToUsd } from './money';
 
 // 30-day "month", matching the app's cadence math (L3 SECS_PER_CADENCE.Monthly).
 const MONTH_SECS = 2_592_000;
@@ -85,13 +86,15 @@ export function toLoan(r: RawLoan): Loan {
     durationSecs: r.durationSecs,
     freqSecs: r.freqSecs,
   });
-  const principal = Number(r.principal);
+  // The schedule runs on the raw base-unit principal (preserving Noir<->TS parity); only the FINAL
+  // display figures are converted to dollars via baseUnitsToUsd (÷10^4).
+  const principal = baseUnitsToUsd(r.principal);
   const paymentsTotal = Number(sched.numberOfPayments);
   // paid/remaining are principal-based (so paid + remaining = principal, matching the UI). With
   // amortisation the principal portion grows each period, so sum the actual per-period portions.
-  const paidAmount = Number(principalPaidAfter(r.principal, sched, BigInt(r.paymentsMade)));
+  const paidAmount = baseUnitsToUsd(principalPaidAfter(r.principal, sched, BigInt(r.paymentsMade)));
   const remaining = Math.max(0, principal - paidAmount);
-  const totalOwed = Number(sched.totalOwed);
+  const totalOwed = baseUnitsToUsd(sched.totalOwed);
   const totalInterest = Math.max(0, totalOwed - principal);
   const settled = paymentsTotal > 0 && r.paymentsMade >= paymentsTotal;
   const nextDue = settled ? 0n : r.startTs + BigInt(r.paymentsMade + 1) * r.freqSecs;
@@ -103,8 +106,8 @@ export function toLoan(r: RawLoan): Loan {
   const nextSplit = settled
     ? { due: 0n, principalPortion: 0n }
     : paymentSplit(r.principal, sched, BigInt(nextK));
-  const nextPaymentPrincipal = Number(nextSplit.principalPortion);
-  const nextPaymentInterest = Number(nextSplit.due - nextSplit.principalPortion);
+  const nextPaymentPrincipal = baseUnitsToUsd(nextSplit.principalPortion);
+  const nextPaymentInterest = baseUnitsToUsd(nextSplit.due - nextSplit.principalPortion);
   const afterNextDueDate =
     settled || nextK >= paymentsTotal ? '' : fmtDate(r.startTs + BigInt(nextK + 1) * r.freqSecs);
 
@@ -113,8 +116,8 @@ export function toLoan(r: RawLoan): Loan {
   const lastK = r.paymentsMade;
   const lastSplit =
     lastK > 0 ? paymentSplit(r.principal, sched, BigInt(lastK)) : { due: 0n, principalPortion: 0n };
-  const lastPaymentPrincipal = Number(lastSplit.principalPortion);
-  const lastPaymentInterest = Number(lastSplit.due - lastSplit.principalPortion);
+  const lastPaymentPrincipal = baseUnitsToUsd(lastSplit.principalPortion);
+  const lastPaymentInterest = baseUnitsToUsd(lastSplit.due - lastSplit.principalPortion);
   const lastDueDate = lastK > 0 ? fmtDate(r.startTs + BigInt(lastK) * r.freqSecs) : '';
 
   return {
@@ -126,7 +129,7 @@ export function toLoan(r: RawLoan): Loan {
     paidAmount,
     rate: Number(r.aprInBps) / 100,
     termMonths: Math.max(1, Math.round(Number(r.durationSecs) / MONTH_SECS)),
-    monthlyPayment: Number(sched.payment),
+    monthlyPayment: baseUnitsToUsd(sched.payment),
     paymentsMade: r.paymentsMade,
     paymentsTotal,
     nextDueDate: fmtDate(nextDue),
@@ -180,7 +183,8 @@ export async function fetchActiveLoans(lending: LendingContract, owner: AztecAdd
 export async function fetchCreditLimit(lending: LendingContract, owner: AztecAddress): Promise<number> {
   const sim = await lending.methods.get_credit_limit(owner).simulate({ from: owner });
   const result = (sim as { result?: unknown }).result ?? sim;
-  return Number(toBig(result));
+  // The on-chain limit is in 4dp base units; ÷10^4 to display dollars (matches creditScore.ts band).
+  return baseUnitsToUsd(toBig(result));
 }
 
 // A single active loan by its UI id (e.g. "L-AB12CD"), or null if the borrower has no such loan.

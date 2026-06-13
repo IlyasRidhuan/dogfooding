@@ -33,6 +33,7 @@ import { createAztecNodeClient } from '@aztec/aztec.js/node';
 import type { AztecAddress } from '@aztec/aztec.js/addresses';
 import { TokenContract, type Transfer } from '@/aztec/artifacts/Token';
 import { AZTEC_NODE_URL } from '@/aztec/config';
+import { baseUnitsToUsd } from './money';
 
 export interface PortfolioFlows {
   /** Total USDC paid in across all deposits (whole token units). */
@@ -177,13 +178,16 @@ export async function fetchPortfolioFlows(
   const firstDepositTs = firstDepositLog ? await blockTimestamp(firstDepositLog) : null;
 
   return {
-    totalAssetsIn,
+    // ASSET totals are 4dp base units -> ÷10^4 to dollars for display/yield math.
+    totalAssetsIn: baseUnitsToUsd(totalAssetsIn),
     totalSharesIn,
+    // avgPrice is base-assets per RAW share — computed from the raw sums, so it's scale-invariant
+    // (≈1 at par). Kept raw so `displayShares × avgPrice` yields dollars in the lender screens.
     avgPrice: totalSharesIn > 0 ? totalAssetsIn / totalSharesIn : 0,
     deposits,
-    totalAssetsOut,
+    totalAssetsOut: baseUnitsToUsd(totalAssetsOut),
     firstDepositTs,
     loansFunded,
-    loansFundedTotal,
+    loansFundedTotal: baseUnitsToUsd(loansFundedTotal),
   };
 }

@@ -15,6 +15,7 @@ import {
 } from '@/components';
 import { LENDER_POSITION, POOL, WALLET } from '@/data/fixtures';
 import { fmtAddr } from '@/data/loans';
+import { usdToBaseUnits, baseUnitsToUsd, fmtUsd } from '@/data/money';
 import { isFirstLoad } from '@/data/resourceCache';
 import { usePoolSummary, refreshPoolSummary } from '@/data/usePoolSummary';
 import { useAztec } from '@/aztec/AztecProvider';
@@ -35,7 +36,6 @@ const PRESETS: Preset[] = [
   { label: '$100,000', amount: 100_000 },
 ];
 
-const fmtUsd = (n: number) => `$${n.toLocaleString('en-US')}`;
 const fmtSharesInt = (n: number) => Math.round(n).toLocaleString('en-US');
 
 export function DepositScreen() {
@@ -94,12 +94,11 @@ export function DepositScreen() {
   const depositIntoPool = async () => {
     if (amount <= 0) return;
     const lender = accounts.lender.address;
-    const sharesBefore = sharesOwned ?? 0;
-    // Whole token units (NOT scaled by 10^18). The vault's share math does
-    // assets * (total_supply + offset); scaling to 1e18 overflows u128 on the
-    // second deposit. Keep amounts small + consistent with draw_down.
-    // Same nonce in the authwit and the deposit.
-    const assets = BigInt(Math.round(amount));
+    const sharesBefore = sharesOwned ?? 0; // display shares (raw ÷10^4), like the post-tx delta below
+    // 4-decimal base units: $amount × 10^4. The vault's share math is assets*(total_supply+offset);
+    // 10^4 stays far below the u128 overflow bound (unlike 10^18, which overflowed on the 2nd
+    // deposit). Same nonce in the authwit and the deposit.
+    const assets = usdToBaseUnits(amount);
     const nonce = Fr.random();
 
     // The token's transfer_public_to_public is #[authorize_once], so the vault
@@ -117,18 +116,36 @@ export function DepositScreen() {
     // 'full' computes per-circuit gate counts too (not just the step list), so
     // the proving-time apportionment differs per circuit instead of being equal.
     const profileOpts = { profileMode: 'full', skipProofGeneration: true } as const;
+
+    // The public app-level call runs in the AVM; its L2/DA gas is on the raw
+    // simulation result's `gasUsed.publicGas` (the interaction-level
+    // `simulate({ includeMetadata })` only re-exposes a padded TOTAL gas limit,
+    // not the public-only split). So we simulate the tx directly off the wallet
+    // and read `gasUsed.publicGas` — the genuine AVM L2/DA gas for the op.
+    const publicGasOf = async (interaction: { request: () => Promise<unknown> }) => {
+      const payload = await interaction.request();
+      // `from` is a simulate option (the sender), not a request option.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const sim: any = await wallet.simulateTx(payload as any, { from: lender });
+      const pub = sim?.gasUsed?.publicGas;
+      return { gasUsed: { publicGas: { l2Gas: pub?.l2Gas, daGas: pub?.daGas } } };
+    };
+
     try {
       await runProving(`Depositing ${fmtUsd(amount)}`, [
         {
           label: 'Authorize vault',
           visibility: 'public', // sets a public authwit
           profile: () => setAuthwit.profile(profileOpts),
+          // L2/DA gas for the AVM portion comes from the simulation's gasUsed.publicGas.
+          estimateGas: () => publicGasOf(setAuthwit),
           send: () => setAuthwit.send(),
         },
         {
           label: 'Deposit to pool',
           visibility: 'public', // deposit_public_to_public runs in the AVM
           profile: () => deposit.profile({ ...profileOpts, from: lender }),
+          estimateGas: () => publicGasOf(deposit),
           send: () => deposit.send({ from: lender }),
         },
       ]);
@@ -140,7 +157,8 @@ export function DepositScreen() {
       // displayed "shares purchased" on the balance delta so the polled price can't drift it.
       const after = await shares.methods.balance_of_public(lender).simulate({ from: lender });
       const afterShares = Number((after as { result?: unknown }).result ?? after);
-      setPurchasedActual(Math.max(0, afterShares - sharesBefore));
+      // afterShares is a RAW share count; ÷10^4 to display shares to match sharesBefore.
+      setPurchasedActual(Math.max(0, baseUnitsToUsd(afterShares) - sharesBefore));
     } catch {
       // Failure is surfaced in the modal; stay on the page.
     }

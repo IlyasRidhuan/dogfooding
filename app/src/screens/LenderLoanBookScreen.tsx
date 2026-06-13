@@ -43,7 +43,7 @@ const fmtDueTime = (ts: number): string =>
 
 export function LenderLoanBookScreen() {
   const nav = useNavigate();
-  const { lending, accounts } = useAztec();
+  const { lending, accounts, wallet } = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
   const [loans, setLoans] = useState<PublicLoan[] | null>(null);
   const [readFailed, setReadFailed] = useState(false);
@@ -86,12 +86,22 @@ export function LenderLoanBookScreen() {
       action === 'late'
         ? lending.methods.mark_loan_late(Fr.fromHexString(l.loanIdHex))
         : lending.methods.mark_default(Fr.fromHexString(l.loanIdHex));
+    // AVM L2/DA gas for this public mark lives on the raw simulation's gasUsed.publicGas (same
+    // pattern as Deposit/Withdraw).
+    const publicGasOf = async (interaction: { request: () => Promise<unknown> }) => {
+      const payload = await interaction.request();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const sim: any = await wallet.simulateTx(payload as any, { from: lender });
+      const pub = sim?.gasUsed?.publicGas;
+      return { gasUsed: { publicGas: { l2Gas: pub?.l2Gas, daGas: pub?.daGas } } };
+    };
     try {
       await runProving(`Marking ${l.displayId} ${action}`, [
         {
           label: action === 'late' ? `Mark ${l.displayId} late` : `Mark ${l.displayId} defaulted`,
           visibility: 'public',
           profile: () => call.profile({ ...PROFILE_OPTS, from: lender }),
+          estimateGas: () => publicGasOf(call),
           send: () => call.send({ from: lender }),
         },
       ]);

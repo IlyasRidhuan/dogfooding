@@ -13,6 +13,7 @@
 
 import { useResource, refreshResource, type ResourceState } from './resourceCache';
 import { fetchPortfolioFlows, type PortfolioFlows } from './shareCostBasis';
+import { baseUnitsToUsd } from './money';
 import type { AztecEnv } from '@/aztec';
 import { useAztec } from '@/aztec/AztecProvider';
 
@@ -72,20 +73,25 @@ async function fetchPoolSummary(env: PoolEnv): Promise<PoolSummary> {
     poolDefaults,
     flows,
   ] = await Promise.all([
-    read('wallet balance', async () => num(await token.methods.balance_of_public(owner).simulate({ from: owner }))),
+    // ASSET amounts are 4dp base units -> ÷10^4 to dollars (baseUnitsToUsd).
+    read('wallet balance', async () => baseUnitsToUsd(num(await token.methods.balance_of_public(owner).simulate({ from: owner })))),
+    // SHARE PRICE stays raw: it's base-units-of-assets per share (≈1 at par). The lender screens
+    // multiply (display shares) × this to get a dollar position value — see the share-scaling note.
     // convert_to_assets truncates integer division, so probe with 1e9 shares and divide back out —
     // a 1e6 probe rounds away the ~1e-5 price moves a single small repayment produces.
     read('share price', async () =>
       num(await vault.methods.convert_to_assets(1_000_000_000n).simulate({ from: owner })) / 1_000_000_000,
     ),
-    read('shares owned', async () => num(await shares.methods.balance_of_public(owner).simulate({ from: owner }))),
-    read('share supply', async () => num(await shares.methods.total_supply().simulate({ from: owner }))),
+    // SHARE COUNTS are scaled ÷10^4 for display (1 "display share" = 10^4 raw ≈ $1 at par), keeping
+    // the lender UI in familiar magnitudes and consistent with the raw share price above.
+    read('shares owned', async () => baseUnitsToUsd(num(await shares.methods.balance_of_public(owner).simulate({ from: owner })))),
+    read('share supply', async () => baseUnitsToUsd(num(await shares.methods.total_supply().simulate({ from: owner })))),
     read('vault liquidity', async () =>
-      num(await token.methods.balance_of_public(vault.address).simulate({ from: owner })),
+      baseUnitsToUsd(num(await token.methods.balance_of_public(vault.address).simulate({ from: owner }))),
     ),
-    read('loans outstanding', async () => num(await vault.methods.total_value_of_loans().simulate({ from: owner }))),
-    read('total assets', async () => num(await vault.methods.total_assets().simulate({ from: owner }))),
-    read('pool defaults', async () => num(await vault.methods.total_value_of_defaults().simulate({ from: owner }))),
+    read('loans outstanding', async () => baseUnitsToUsd(num(await vault.methods.total_value_of_loans().simulate({ from: owner })))),
+    read('total assets', async () => baseUnitsToUsd(num(await vault.methods.total_assets().simulate({ from: owner })))),
+    read('pool defaults', async () => baseUnitsToUsd(num(await vault.methods.total_value_of_defaults().simulate({ from: owner })))),
     read('portfolio flows', () => fetchPortfolioFlows(token.address, shares.address, vault.address, owner)),
   ]);
 

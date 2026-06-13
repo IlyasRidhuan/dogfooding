@@ -17,6 +17,7 @@ export interface ProvingModalProps {
   txHashes: string[];
   error?: string;
   totalMs?: number;
+  totalL2Gas?: number;
   onClose: () => void;
 }
 
@@ -30,6 +31,15 @@ const fmtGates = (g?: number) =>
       : g >= 1e3
         ? `${Math.round(g / 1e3)}k gates`
         : `${g} gates`;
+
+const fmtGas = (g?: number) =>
+  g == null
+    ? 'N/A'
+    : g >= 1e6
+      ? `${(g / 1e6).toFixed(2)}M`
+      : g >= 1e3
+        ? `${(g / 1e3).toFixed(1)}k`
+        : `${g}`;
 
 const trunc = (h: string) => (h.length > 14 ? `${h.slice(0, 8)}…${h.slice(-4)}` : h);
 
@@ -90,8 +100,10 @@ function StepRow({ step }: { step: ProvingStepView }) {
   );
 }
 
-export function ProvingModal({ open, title, phase, operations, txHashes, error, totalMs, onClose }: ProvingModalProps) {
+export function ProvingModal({ open, title, phase, operations, txHashes, error, totalMs, totalL2Gas, onClose }: ProvingModalProps) {
   if (!open) return null;
+
+  const hasPublicGas = operations.some((op) => op.visibility === 'public');
 
   const footer =
     phase === 'error'
@@ -178,13 +190,34 @@ export function ProvingModal({ open, title, phase, operations, txHashes, error, 
               {op.visibility === 'public' && (
                 <div
                   style={{
-                    fontFamily: F.text,
-                    fontSize: 11,
-                    color: T.stone,
-                    lineHeight: 1.45,
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    justifyContent: 'space-between',
+                    gap: 8,
                     margin: '6px 0 2px',
                   }}
                 >
+                  <span
+                    style={{
+                      fontFamily: F.mono,
+                      fontSize: 9,
+                      color: T.stoneSoft,
+                      letterSpacing: '0.1em',
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    AVM L2 gas
+                  </span>
+                  <span
+                    style={{
+                      fontFamily: F.mono,
+                      fontSize: 11,
+                      color: op.l2Gas == null ? T.stoneSoft : T.accent2,
+                      letterSpacing: '0.02em',
+                    }}
+                  >
+                    {fmtGas(op.l2Gas)}
+                  </span>
                 </div>
               )}
               {/* Subcircuits, indented under their top-level operation. */}
@@ -216,6 +249,40 @@ export function ProvingModal({ open, title, phase, operations, txHashes, error, 
         </div>
 
         <div style={{ height: 1, background: T.rule, margin: '20px 0 14px' }} />
+
+        {hasPublicGas && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              justifyContent: 'space-between',
+              gap: 8,
+              marginBottom: 12,
+            }}
+          >
+            <span
+              style={{
+                fontFamily: F.mono,
+                fontSize: 10,
+                color: T.stone,
+                letterSpacing: '0.12em',
+                textTransform: 'uppercase',
+              }}
+            >
+              Total AVM L2 gas
+            </span>
+            <span
+              style={{
+                fontFamily: F.mono,
+                fontSize: 12,
+                color: totalL2Gas == null ? T.stoneSoft : T.accent2,
+                letterSpacing: '0.02em',
+              }}
+            >
+              {fmtGas(totalL2Gas)}
+            </span>
+          </div>
+        )}
 
         <div
           style={{

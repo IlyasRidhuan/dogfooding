@@ -15,6 +15,7 @@ import {
 } from '@/components';
 import type { PaymentReceiptState } from '@/data/types';
 import { fmtAddr } from '@/data/loans';
+import { usdToBaseUnits, baseUnitsToUsd } from '@/data/money';
 import { useBorrowerLoans } from '@/data/useBorrowerLoans';
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
 import { useAztec } from '@/aztec/AztecProvider';
@@ -41,7 +42,8 @@ export function PayScreen() {
     token.methods
       .balance_of_private(owner)
       .simulate({ from: owner })
-      .then((s) => !cancelled && setBorrowerBal(Number((s as { result?: unknown }).result ?? s)))
+      // Private USDC balance is 4dp base units -> dollars for display.
+      .then((s) => !cancelled && setBorrowerBal(baseUnitsToUsd(Number((s as { result?: unknown }).result ?? s))))
       .catch(() => {});
     return () => {
       cancelled = true;
@@ -74,7 +76,10 @@ export function PayScreen() {
     // faking a receipt without a tx would let "payments" happen that never move any contract state.
     if (!loan?.loanIdHex) return;
     const borrower = accounts.borrower.address;
-    const amountDue = BigInt(Math.round(payAmount));
+    // The authwit must authorize the EXACT base-unit amount the contract's repay() pulls. payAmount
+    // is display dollars (toLoan ÷10^4); ×10^4 round-trips back to the contract's period-due base
+    // units exactly (the TS schedule mirror has proven parity with the Noir math).
+    const amountDue = usdToBaseUnits(payAmount);
     const nonce = Fr.random();
     const pull = await token.methods
       .transfer_private_to_public(borrower, vault.address, amountDue, nonce)

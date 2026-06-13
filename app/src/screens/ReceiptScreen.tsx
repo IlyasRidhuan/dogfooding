@@ -16,6 +16,7 @@ import type { Loan, PaymentReceiptState } from '@/data/types';
 import { fetchLoanById, fmtAddr } from '@/data/loans';
 import { fetchRepaymentReceipts, type RawReceipt } from '@/data/reputation';
 import { computeSchedule, paymentSplit } from '@/data/loanSchedule';
+import { baseUnitsToUsd } from '@/data/money';
 import { FEATURED_LOAN } from '@/data/fixtures';
 import { useAztec } from '@/aztec/AztecProvider';
 
@@ -38,7 +39,8 @@ function settledFromReceipt(r: RawReceipt, id: string, paid: PaymentReceiptState
   const n = Number(sched.numberOfPayments);
   const finalSplit =
     n > 0 ? paymentSplit(r.principal, sched, BigInt(n)) : { due: 0n, principalPortion: 0n };
-  const principal = Number(r.principal);
+  // Schedule runs on raw base-unit principal; display figures are ÷10^4 (baseUnitsToUsd).
+  const principal = baseUnitsToUsd(r.principal);
   return {
     id,
     label: 'Repaid loan',
@@ -47,7 +49,7 @@ function settledFromReceipt(r: RawReceipt, id: string, paid: PaymentReceiptState
     paidAmount: principal,
     rate: Number(r.aprInBps) / 100,
     termMonths: Math.max(1, Math.round(Number(r.durationSecs) / MONTH_SECS)),
-    monthlyPayment: Number(sched.payment),
+    monthlyPayment: baseUnitsToUsd(sched.payment),
     paymentsMade: n,
     paymentsTotal: n,
     nextDueDate: '',
@@ -55,8 +57,8 @@ function settledFromReceipt(r: RawReceipt, id: string, paid: PaymentReceiptState
     status: 'paid',
     nextPaymentPrincipal: 0,
     nextPaymentInterest: 0,
-    lastPaymentPrincipal: Number(finalSplit.principalPortion),
-    lastPaymentInterest: Number(finalSplit.due - finalSplit.principalPortion),
+    lastPaymentPrincipal: baseUnitsToUsd(finalSplit.principalPortion),
+    lastPaymentInterest: baseUnitsToUsd(finalSplit.due - finalSplit.principalPortion),
     lastDueDate: paid?.dueDate ?? '',
   };
 }

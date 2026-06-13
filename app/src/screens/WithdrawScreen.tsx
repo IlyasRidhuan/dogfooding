@@ -11,6 +11,7 @@ import {
   Stat,
 } from '@/components';
 import { fmtAddr } from '@/data/loans';
+import { usdToBaseUnits, baseUnitsToUsd } from '@/data/money';
 import { fetchPortfolioFlows, type PortfolioFlows } from '@/data/shareCostBasis';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
@@ -58,16 +59,19 @@ export function WithdrawScreen() {
       }
     };
     await Promise.all([
+      // Share COUNT ÷10^4 to display shares (1 display share = 10^4 raw ≈ $1 at par); all the
+      // derivations below then come out in dollars / display-shares. burnAmount converts back to raw.
       read('shares owned', () => shares.methods.balance_of_public(owner).simulate({ from: owner }), (s) =>
-        setSharesOwned(num(s)),
+        setSharesOwned(baseUnitsToUsd(num(s))),
       ),
+      // Share price stays raw (base-units-of-assets per share ≈ 1); display shares × this = dollars.
       // 1e9 probe for ~1e-9 price granularity (matches the other pool screens).
       read('share price', () => vault.methods.convert_to_assets(1_000_000_000n).simulate({ from: owner }), (s) =>
         setSharePrice(num(s) / 1_000_000_000),
       ),
-      // The vault's liquid USDC — the hard ceiling on what a redemption can pay out right now.
+      // The vault's liquid USDC (4dp base units) -> dollars; the hard ceiling on a redemption.
       read('vault liquidity', () => token.methods.balance_of_public(vault.address).simulate({ from: owner }), (s) =>
-        setVaultLiquid(num(s)),
+        setVaultLiquid(baseUnitsToUsd(num(s))),
       ),
       read('portfolio flows', () => fetchPortfolioFlows(token.address, shares.address, vault.address, owner), (v) =>
         setFlows(v as PortfolioFlows),
@@ -118,7 +122,8 @@ export function WithdrawScreen() {
   const withdrawFromPool = async () => {
     if (sharesToBurn <= 0) return;
     const lender = accounts.lender.address;
-    const burnAmount = BigInt(sharesToBurn);
+    // sharesToBurn is a DISPLAY share count (÷10^4); the contract burns RAW shares, so ×10^4 back.
+    const burnAmount = usdToBaseUnits(sharesToBurn);
     const nonce = Fr.random();
 
     // The shares token's burn_public is #[authorize_once], and the vault is the caller — so the
@@ -133,6 +138,16 @@ export function WithdrawScreen() {
     // Burn-then-transfer happens inside the vault (ARC-403 ordering); assets land public.
     const redeem = vault.methods.redeem_public_to_public(lender, lender, burnAmount, nonce);
 
+    // AVM L2/DA gas for a public op lives on the raw simulation's gasUsed.publicGas (the
+    // interaction-level simulate only exposes a padded total). Same pattern as DepositScreen.
+    const publicGasOf = async (interaction: { request: () => Promise<unknown> }) => {
+      const payload = await interaction.request();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const sim: any = await wallet.simulateTx(payload as any, { from: lender });
+      const pub = sim?.gasUsed?.publicGas;
+      return { gasUsed: { publicGas: { l2Gas: pub?.l2Gas, daGas: pub?.daGas } } };
+    };
+
     const profileOpts = { profileMode: 'full', skipProofGeneration: true } as const;
     try {
       await runProving(`Withdrawing ${fmtUsd(assetsOut)}`, [
@@ -140,12 +155,14 @@ export function WithdrawScreen() {
           label: 'Authorize share burn',
           visibility: 'public',
           profile: () => setAuthwit.profile(profileOpts),
+          estimateGas: () => publicGasOf(setAuthwit),
           send: () => setAuthwit.send(),
         },
         {
           label: 'Redeem from pool',
           visibility: 'public', // redeem_public_to_public runs in the AVM
           profile: () => redeem.profile({ ...profileOpts, from: lender }),
+          estimateGas: () => publicGasOf(redeem),
           send: () => redeem.send({ from: lender }),
         },
       ]);

@@ -28,6 +28,13 @@ export interface ProvingOperationView {
   /** Whether the app-level call is public (AVM, sequencer-side — not proven on
    *  device) or private. Public ops only prove the account entrypoint + kernels. */
   visibility?: 'public' | 'private';
+  /** L2 gas consumed by the PUBLIC (AVM) portion of this op, from the tx
+   *  simulation's `gasUsed.publicGas.l2Gas`. Only set for public ops; private
+   *  ops have no AVM execution, so this stays undefined (rendered as N/A). */
+  l2Gas?: number;
+  /** DA gas for the public portion (`gasUsed.publicGas.daGas`), captured for
+   *  completeness alongside l2Gas. */
+  daGas?: number;
 }
 
 export type ProvingPhase = 'idle' | 'simulating' | 'proving' | 'done' | 'error';
@@ -41,11 +48,21 @@ export interface ProvingState {
   error?: string;
   /** Real wall-clock time for the whole flow (ms), set when done. */
   totalMs?: number;
+  /** Sum of L2 gas across all PUBLIC (AVM) ops in this flow. Undefined when no
+   *  public op reported gas. */
+  totalL2Gas?: number;
 }
 
 /** Structural slice of TxProfileResult — avoids a hard import. */
 interface ProfileLike {
   executionSteps: { functionName: string; gateCount?: number }[];
+}
+
+/** Structural slice of aztec.js `SimulationResult` (with `includeMetadata`):
+ *  `gasUsed.publicGas` is the AVM-only gas (l2Gas / daGas). Avoids a hard
+ *  import on @aztec/aztec.js so the hook stays decoupled. */
+export interface GasEstimateLike {
+  gasUsed?: { publicGas?: { l2Gas?: number; daGas?: number } };
 }
 
 export interface ProvingOpInput {
@@ -54,6 +71,9 @@ export interface ProvingOpInput {
   visibility?: 'public' | 'private';
   /** Profile the tx to enumerate its circuits (best-effort). */
   profile: () => Promise<ProfileLike>;
+  /** Estimate the public (AVM) L2/DA gas for this op via a metadata-included
+   *  simulation. Only meaningful for public ops; omit for private ones. */
+  estimateGas?: () => Promise<GasEstimateLike>;
   /** Actually prove + send the tx. */
   send: () => Promise<unknown>;
 }
@@ -141,10 +161,30 @@ export function useProvingFlow() {
             console.warn(`[proving] profile failed for ${ops[i].label} — single-row fallback:`, e);
             steps = [{ name: ops[i].label, kind: 'app', status: 'pending' }];
           }
+          // 1b) For PUBLIC (AVM) ops, estimate the L2/DA gas via a
+          //     metadata-included simulation. The profile result carries no
+          //     gas, so this is a separate call. Best-effort: a failure here
+          //     must not block proving.
+          let l2Gas: number | undefined;
+          let daGas: number | undefined;
+          if (ops[i].visibility === 'public' && ops[i].estimateGas) {
+            try {
+              const est = await ops[i].estimateGas!();
+              l2Gas = est?.gasUsed?.publicGas?.l2Gas;
+              daGas = est?.gasUsed?.publicGas?.daGas;
+            } catch {
+              // Leave gas undefined; the modal renders it as N/A.
+            }
+          }
+
           setState((s) => {
             const operations = [...s.operations];
-            operations[i] = { ...operations[i], steps };
-            return { ...s, operations, phase: 'proving' };
+            operations[i] = { ...operations[i], steps, l2Gas, daGas };
+            const totalL2Gas = operations.reduce<number | undefined>(
+              (acc, op) => (op.l2Gas == null ? acc : (acc ?? 0) + op.l2Gas),
+              undefined,
+            );
+            return { ...s, operations, totalL2Gas, phase: 'proving' };
           });
 
           // 2) Prove + send. Animate all-but-last on a gate-weighted timer

@@ -5,6 +5,7 @@ import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Sol
 import { useApplicationState, type Cadence } from '@/state/ApplicationState';
 import { calcQuote, Quote, SECS_PER_CADENCE } from '@/data/quote';
 import { activeLoanIdSet } from '@/data/loans';
+import { usdToBaseUnits } from '@/data/money';
 import { setLoanLabel } from '@/data/loanLabels';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
@@ -59,7 +60,9 @@ export function L3Confirm() {
     const freqSecs = SECS_PER_CADENCE[cadence];
     // duration = freq * periods  => duration % freq == 0 holds exactly.
     const durationSecs = freqSecs * periods;
-    const principal = BigInt(Math.round(quote.principal));
+    // 4-decimal base units ($principal × 10^4). The contract's amortised schedule + credit-limit
+    // gate operate in the same base units, so this stays comparable with the ×10^4 credit limit.
+    const principal = usdToBaseUnits(quote.principal);
 
     // owner_id + agency_id: per-contract scoped ids for the same subject (scoping is stubbed, so
     // both are the borrower address today). draw_down also PREPARES the default strike against the
