@@ -19,7 +19,7 @@ const fill = (i: number): string =>
  * mapping the contract uses, so a default visibly shrinks the approved limit. */
 export function R2Portfolio() {
   const { pickedOptional } = useApplicationState();
-  const summary = useReputationSummary();
+  const { data: summary } = useReputationSummary();
 
   // Identity + whatever was picked on O2 (the same set the score was derived from).
   const contributing = useMemo(() => contributingSources(pickedOptional), [pickedOptional]);

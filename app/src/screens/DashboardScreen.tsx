@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F, type LoanStatus } from '@/tokens';
-import type { Loan } from '@/data/types';
 import {
   Chrome,
   GhostBtn,
@@ -9,16 +8,17 @@ import {
   PrimaryBtn,
   ProgressDiamonds,
   SectionOpener,
+  Skeleton,
   Stat,
   StatusBadge,
 } from '@/components';
 import { ALL_LOANS, REPUTATION } from '@/data/fixtures';
-import { fetchActiveLoans } from '@/data/loans';
 import { contributingSources, IDENTITY_WEIGHT, MAX_WEIGHTS, SOURCES } from '@/data/sources';
 import { MIN_SCORE, MAX_SCORE, scoreFromWeights } from '@/data/creditScore';
 import { displayScore } from '@/data/reputation';
+import { isFirstLoad } from '@/data/resourceCache';
+import { useBorrowerLoans } from '@/data/useBorrowerLoans';
 import { useApplicationState } from '@/state/ApplicationState';
-import { useAztec } from '@/aztec/AztecProvider';
 import { useReputationSummary } from '@/aztec/useReputationSummary';
 
 // The "next milestone" the reputation panel points at: +50 points on the real linear curve (there
@@ -27,11 +27,12 @@ const SCORE_STEP = 50;
 
 export function DashboardScreen() {
   const nav = useNavigate();
-  const { accounts, lending } = useAztec();
   const { pickedOptional } = useApplicationState();
 
-  // On-chain reputation figures (score notes, limit, payment counts); null while loading.
-  const summary = useReputationSummary();
+  // On-chain reputation figures (score notes, limit, payment counts); cached last-good across nav.
+  const rep = useReputationSummary();
+  const summary = rep.data;
+  const loadingScore = isFirstLoad(rep);
   // Same score source as the reputation panels: recorded score note(s), else inverted from the
   // on-chain limit; fixture while loading, weight-derived estimate when nothing is on-chain yet.
   const contributing = contributingSources(pickedOptional);
@@ -47,26 +48,12 @@ export function DashboardScreen() {
   const paymentsOnTime = summary ? summary.paymentsOnTime : REPUTATION.onTimeCount;
   const paymentsMade = summary ? summary.paymentsMade : REPUTATION.onTimeTotal;
   const sourcesConnected = 1 + pickedOptional.size;
-  // The borrower's real loans, read from the lending contract (null while loading). Falls back to
-  // the seeded fixtures until the borrower has drawn any, and on read error.
-  const [realLoans, setRealLoans] = useState<Loan[] | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    const read = () =>
-      fetchActiveLoans(lending, accounts.borrower.address)
-        .then((ls) => !cancelled && setRealLoans(ls))
-        .catch((e) => {
-          console.warn('[dashboard] failed to read loans:', (e as Error).message);
-        });
-    // Poll: a loan's standing (late/default) changes from the LENDER side via the public status
-    // mirror, so re-read to surface it without a manual reload. Matches the 8s cadence elsewhere.
-    void read();
-    const t = setInterval(() => void read(), 8_000);
-    return () => {
-      cancelled = true;
-      clearInterval(t);
-    };
-  }, [lending, accounts]);
+  // The borrower's real loans from the shared cache (survives navigation; polled for late/default
+  // changes that originate on the lender side). null while the FIRST read is in flight -> skeleton;
+  // once loaded, the seeded fixtures stand in ONLY when the borrower has drawn no loans (demo).
+  const loansState = useBorrowerLoans();
+  const realLoans = loansState.data;
+  const loadingLoans = isFirstLoad(loansState);
   const loans = realLoans && realLoans.length > 0 ? realLoans : ALL_LOANS;
 
   // The featured ("Active loans") box shows whichever loan the user picks from the All loans list,
@@ -109,21 +96,25 @@ export function DashboardScreen() {
                       textTransform: 'uppercase',
                     }}
                   >
-                    №{selected.id} · {selected.label}
+                    {loadingLoans ? <Skeleton width={150} height={10} /> : <>№{selected.id} · {selected.label}</>}
                   </div>
-                  <div
-                    style={{
-                      fontFamily: F.serif,
-                      fontSize: 44,
-                      fontWeight: 300,
-                      letterSpacing: '-0.04em',
-                      lineHeight: 1,
-                      marginTop: 4,
-                      color: T.text,
-                    }}
-                  >
-                    ${Math.round(totalOwed).toLocaleString()}
-                  </div>
+                  {loadingLoans ? (
+                    <Skeleton width={180} height={40} style={{ marginTop: 4 }} />
+                  ) : (
+                    <div
+                      style={{
+                        fontFamily: F.serif,
+                        fontSize: 44,
+                        fontWeight: 300,
+                        letterSpacing: '-0.04em',
+                        lineHeight: 1,
+                        marginTop: 4,
+                        color: T.text,
+                      }}
+                    >
+                      ${Math.round(totalOwed).toLocaleString()}
+                    </div>
+                  )}
                   <div
                     style={{
                       fontFamily: F.mono,
@@ -133,10 +124,14 @@ export function DashboardScreen() {
                       marginTop: 5,
                     }}
                   >
-                    ${selected.principal.toLocaleString()} borrowed + ${Math.round(totalInterest).toLocaleString()} interest
+                    {loadingLoans ? (
+                      <Skeleton width={220} height={10} />
+                    ) : (
+                      <>${selected.principal.toLocaleString()} borrowed + ${Math.round(totalInterest).toLocaleString()} interest</>
+                    )}
                   </div>
                 </div>
-                <StatusBadge status={selected.status as LoanStatus} />
+                {!loadingLoans && <StatusBadge status={selected.status as LoanStatus} />}
               </div>
               <div
                 style={{
@@ -146,22 +141,32 @@ export function DashboardScreen() {
                   gap: 14,
                 }}
               >
-                <Stat label="paid" value={`$${selected.paidAmount.toLocaleString()}`} sub={`${selected.paymentsMade} of ${selected.paymentsTotal}`} />
-                <Stat label="remaining" value={`$${selected.remaining.toLocaleString()}`} />
-                <Stat
-                  label="next payment"
-                  value={selected.nextDueDate ? `$${selected.monthlyPayment.toFixed(2)}` : '—'}
-                  sub={selected.nextDueDate ? selected.nextDueDate.split(',')[0] : 'settled'}
-                />
-                <Stat
-                  label="interest"
-                  value={`$${Math.round(totalInterest).toLocaleString()}`}
-                  sub="over term"
-                />
-                <Stat label="rate" value={`${selected.rate}%`} sub="fixed" />
+                {loadingLoans ? (
+                  [0, 1, 2, 3, 4].map((i) => <Skeleton key={i} width={56} height={30} />)
+                ) : (
+                  <>
+                    <Stat label="paid" value={`$${selected.paidAmount.toLocaleString()}`} sub={`${selected.paymentsMade} of ${selected.paymentsTotal}`} />
+                    <Stat label="remaining" value={`$${selected.remaining.toLocaleString()}`} />
+                    <Stat
+                      label="next payment"
+                      value={selected.nextDueDate ? `$${selected.monthlyPayment.toFixed(2)}` : '—'}
+                      sub={selected.nextDueDate ? selected.nextDueDate.split(',')[0] : 'settled'}
+                    />
+                    <Stat
+                      label="interest"
+                      value={`$${Math.round(totalInterest).toLocaleString()}`}
+                      sub="over term"
+                    />
+                    <Stat label="rate" value={`${selected.rate}%`} sub="fixed" />
+                  </>
+                )}
               </div>
               <div style={{ marginTop: 14 }}>
-                <ProgressDiamonds total={selected.paymentsTotal} paid={selected.paymentsMade} />
+                {loadingLoans ? (
+                  <Skeleton width="100%" height={12} />
+                ) : (
+                  <ProgressDiamonds total={selected.paymentsTotal} paid={selected.paymentsMade} />
+                )}
               </div>
               <div style={{ marginTop: 16 }}>
                 <PrimaryBtn onClick={() => nav(`/loans/${selected.id}/pay`)}>Pay now</PrimaryBtn>
@@ -172,20 +177,24 @@ export function DashboardScreen() {
           <div style={{ border: `1px solid ${T.rule}`, padding: 18 }}>
             <SectionOpener label="Your credit score" />
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: 10 }}>
-              <span
-                style={{
-                  fontFamily: F.serif,
-                  fontSize: 36,
-                  fontWeight: 300,
-                  letterSpacing: '-0.04em',
-                  lineHeight: 1,
-                  color: T.text,
-                }}
-              >
-                {score}
-              </span>
+              {loadingScore ? (
+                <Skeleton width={70} height={32} />
+              ) : (
+                <span
+                  style={{
+                    fontFamily: F.serif,
+                    fontSize: 36,
+                    fontWeight: 300,
+                    letterSpacing: '-0.04em',
+                    lineHeight: 1,
+                    color: T.text,
+                  }}
+                >
+                  {score}
+                </span>
+              )}
               <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, letterSpacing: '0.04em' }}>
-                +{sinceIdentityOnly} since identity-only
+                {loadingScore ? <Skeleton width={120} height={11} /> : <>+{sinceIdentityOnly} since identity-only</>}
               </span>
             </div>
             <div
@@ -196,14 +205,14 @@ export function DashboardScreen() {
                 border: `1px solid ${T.rule}`,
               }}
             >
-              <div style={{ height: '100%', width: `${scorePct * 100}%`, background: T.text }} />
+              <div style={{ height: '100%', width: `${loadingScore ? 0 : scorePct * 100}%`, background: T.text }} />
             </div>
             <div style={{ marginTop: 8, fontFamily: F.mono, fontSize: 10, color: T.stone, letterSpacing: '0.04em' }}>
-              {targetScore - score} to score {targetScore}
+              {loadingScore ? <Skeleton width={120} height={10} /> : <>{targetScore - score} to score {targetScore}</>}
             </div>
             <div style={{ height: 1, background: T.ruleSoft, margin: '14px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <KV label="On-time payments" value={`${paymentsOnTime} / ${paymentsMade}`} />
+              <KV label="On-time payments" value={loadingScore ? '—' : `${paymentsOnTime} / ${paymentsMade}`} />
               <KV label="Sources connected" value={`${sourcesConnected} of ${SOURCES.length}`} />
               {summary && summary.strikeCount > 0 && (
                 <KV
@@ -223,7 +232,19 @@ export function DashboardScreen() {
         <div>
           <SectionOpener label="All loans" />
           <div style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
-            {loans.map((l) => {
+            {loadingLoans
+              ? [0, 1, 2].map((i) => (
+                  <div
+                    key={i}
+                    style={{
+                      padding: '9px 0',
+                      borderBottom: `1px solid ${T.ruleSoft}`,
+                    }}
+                  >
+                    <Skeleton width="100%" height={20} />
+                  </div>
+                ))
+              : loans.map((l) => {
               const sub: string | undefined =
                 l.status === 'late' ? '4 days' : l.status === 'default' ? l.defaultedOn : undefined;
               return (

@@ -13,8 +13,9 @@ import {
   Stat,
   StatusBadge,
 } from '@/components';
-import type { Loan, PaymentReceiptState } from '@/data/types';
-import { fetchLoanById, fmtAddr } from '@/data/loans';
+import type { PaymentReceiptState } from '@/data/types';
+import { fmtAddr } from '@/data/loans';
+import { useBorrowerLoans } from '@/data/useBorrowerLoans';
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
@@ -28,16 +29,15 @@ export function PayScreen() {
   const { accounts, lending, token, vault, wallet } = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
 
-  // Real loan read from the contract (null while loading / not found -> fixture fallback), plus the
-  // borrower's spendable USDC balance (private — disbursed loans land in the private account).
-  const [loan, setLoan] = useState<Loan | null>(null);
+  // The loan comes from the shared borrower-loans cache (warm when arriving from the dashboard, so
+  // no fixture flash; on a cold deep-link it loads once). The private USDC balance (disbursed loans
+  // land in the private account) is a small read kept local.
+  const { data: loans } = useBorrowerLoans();
+  const loan = loans?.find((l) => l.id === id) ?? null;
   const [borrowerBal, setBorrowerBal] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     const owner = accounts.borrower.address;
-    fetchLoanById(lending, owner, id)
-      .then((l) => !cancelled && setLoan(l))
-      .catch(() => {});
     token.methods
       .balance_of_private(owner)
       .simulate({ from: owner })
@@ -46,7 +46,7 @@ export function PayScreen() {
     return () => {
       cancelled = true;
     };
-  }, [lending, token, accounts, id]);
+  }, [token, accounts, id]);
 
   const L = loan ?? FEATURED_LOAN;
   const nextPrincipal = L.nextPaymentPrincipal ?? NEXT_PAYMENT.principal;

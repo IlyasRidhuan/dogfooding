@@ -8,6 +8,7 @@ import {
   KV,
   ProgressDiamonds,
   SectionOpener,
+  Skeleton,
   Stat,
   StatusBadge,
 } from '@/components';
@@ -109,8 +110,10 @@ export function ReceiptScreen() {
     };
   }, [lending, accounts, id, paid]);
 
-  // Fixture stands in ONLY while the read is in flight; afterwards, live values or honest '—'.
-  const L = loan ?? (loading ? FEATURED_LOAN : null);
+  // No fixture stand-in: while the read is in flight the loan-derived figures show a skeleton (see
+  // `loading` below), and afterwards live values or an honest '—'. The exact payment just made comes
+  // from the nav state (`paid`), so the headline figures are correct immediately regardless.
+  const L = loan;
   const money = (v: number | null | undefined) => (v == null ? '—' : `$${v.toLocaleString()}`);
 
   // The payment JUST MADE. Nav state is exact; on a refresh/deep link reconstruct it from the
@@ -218,7 +221,7 @@ export function ReceiptScreen() {
                   color: T.text,
                 }}
               >
-                {money(L?.remaining)}
+                {loading ? <Skeleton width={110} height={34} /> : money(L?.remaining)}
               </div>
             </div>
             <div>

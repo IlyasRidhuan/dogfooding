@@ -1,10 +1,11 @@
 import { useMemo } from 'react';
 import { T, F } from '@/tokens';
-import { SectionOpener, Solid } from '@/components';
+import { SectionOpener, Solid, Skeleton } from '@/components';
 import { contributingSources, MAX_WEIGHTS } from '@/data/sources';
 import { MIN_SCORE, MAX_SCORE, creditLimitForScore, scoreFromWeights } from '@/data/creditScore';
 import { REPUTATION } from '@/data/fixtures';
 import { displayScore } from '@/data/reputation';
+import { isFirstLoad } from '@/data/resourceCache';
 import { UNRUGD_RATE } from '@/data/quote';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useReputationSummary } from '@/aztec/useReputationSummary';
@@ -20,7 +21,10 @@ const SCORE_STEP = 50;
 /* R3 · Next 50 points — what the real linear score-to-limit curve unlocks 50 points up. */
 export function R3NextTier() {
   const { pickedOptional } = useApplicationState();
-  const summary = useReputationSummary();
+  const rep = useReputationSummary();
+  const summary = rep.data;
+  // First load (nothing cached): skeleton the score-derived figures instead of flashing the fixture.
+  const loading = isFirstLoad(rep);
 
   // Same score source as R1: recorded score note(s), else inverted from the on-chain limit; fixture
   // while loading, weight-derived estimate when nothing is on-chain yet.
@@ -75,20 +79,24 @@ export function R3NextTier() {
             marginBottom: 4,
           }}
         >
-          at score {targetScore} you can borrow up to
+          at score {loading ? '—' : targetScore} you can borrow up to
         </div>
-        <div
-          style={{
-            fontFamily: F.serif,
-            fontWeight: 300,
-            fontSize: 72,
-            letterSpacing: '-0.05em',
-            lineHeight: 0.9,
-            color: T.text,
-          }}
-        >
-          ${targetLimit.toLocaleString()}
-        </div>
+        {loading ? (
+          <Skeleton width={300} height={62} style={{ margin: '2px 0' }} />
+        ) : (
+          <div
+            style={{
+              fontFamily: F.serif,
+              fontWeight: 300,
+              fontSize: 72,
+              letterSpacing: '-0.05em',
+              lineHeight: 0.9,
+              color: T.text,
+            }}
+          >
+            ${targetLimit.toLocaleString()}
+          </div>
+        )}
         <div
           style={{
             fontFamily: F.mono,
@@ -98,7 +106,7 @@ export function R3NextTier() {
             marginTop: 6,
           }}
         >
-          ↑ ${limitDelta.toLocaleString()} from today
+          {loading ? <Skeleton width={160} height={11} /> : <>↑ ${limitDelta.toLocaleString()} from today</>}
         </div>
       </div>
 
@@ -183,10 +191,11 @@ export function R3NextTier() {
           }}
         >
           <span>
-            <strong style={{ fontWeight: 500 }}>{score}</strong> · you are here
+            <strong style={{ fontWeight: 500 }}>{loading ? '—' : score}</strong> · you are here
           </span>
           <span style={{ color: T.stone }}>
-            {pointsToGo} points to <strong style={{ fontWeight: 500, color: T.text }}>{targetScore}</strong>
+            {loading ? '—' : pointsToGo} points to{' '}
+            <strong style={{ fontWeight: 500, color: T.text }}>{loading ? '—' : targetScore}</strong>
           </span>
         </div>
       </div>
@@ -217,7 +226,7 @@ export function R3NextTier() {
               lineHeight: 1,
             }}
           >
-            ${currentLimit.toLocaleString()}
+            {loading ? <Skeleton width={90} height={26} /> : `$${currentLimit.toLocaleString()}`}
           </span>
           <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, letterSpacing: '0.04em' }}>
             flat rate {UNRUGD_RATE}%
@@ -245,7 +254,7 @@ export function R3NextTier() {
               lineHeight: 1,
             }}
           >
-            ${targetLimit.toLocaleString()}
+            {loading ? <Skeleton width={90} height={26} /> : `$${targetLimit.toLocaleString()}`}
           </span>
           <span style={{ fontFamily: F.mono, fontSize: 11, color: T.accent, letterSpacing: '0.04em' }}>
             same flat rate

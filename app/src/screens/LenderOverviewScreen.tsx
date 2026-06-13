@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -7,100 +7,41 @@ import {
   KV,
   PrimaryBtn,
   SectionOpener,
+  Skeleton,
   Stat,
   StatusBadge,
 } from '@/components';
 import { LENDER_POSITION, POOL, WALLET } from '@/data/fixtures';
 import { fmtAddr } from '@/data/loans';
-import { fetchPortfolioFlows, type PortfolioFlows } from '@/data/shareCostBasis';
+import { isFirstLoad } from '@/data/resourceCache';
+import { usePoolSummary } from '@/data/usePoolSummary';
 import { useAztec } from '@/aztec/AztecProvider';
 import { YieldChart } from './YieldChart';
 
 
 export function LenderOverviewScreen() {
   const nav = useNavigate();
-  const { shares, vault, token, accounts } = useAztec();
-  const [shareBalance, setShareBalance] = useState<bigint | null>(null);
-  const [sharePrice, setSharePrice] = useState<number | null>(null);
-  const [lenderBal, setLenderBal] = useState<number | null>(null);
-  const [shareSupply, setShareSupply] = useState<number | null>(null);
-  const [vaultLiquid, setVaultLiquid] = useState<number | null>(null);
-  const [poolLoans, setPoolLoans] = useState<number | null>(null);
-  const [poolAssets, setPoolAssets] = useState<number | null>(null);
-  // Deposit/withdrawal flows + pool-wide loan stats reconstructed from public Transfer logs
-  // (deposit txs pair a share mint with the asset pull, so per-deposit price needs no stored
-  // history). null until the first query lands.
-  const [flows, setFlows] = useState<PortfolioFlows | null>(null);
-  // Vault's recorded loan write-downs. NOTE: lending's mark_default deliberately does not write
-  // this yet, so it reads 0 — which is the true on-chain value, not a placeholder.
-  const [poolDefaults, setPoolDefaults] = useState<number | null>(null);
-
-  // True once any live read has failed — surfaces a "showing demo data" note instead of letting a
-  // fixture constant silently masquerade as live state.
-  const [readFailed, setReadFailed] = useState(false);
-
-  // One named fetcher (not an inline mount effect) so the reads can be re-run: repayments and
-  // deposits move the share price / pool balances, so we poll instead of reading once. Each read
-  // fails independently (logged, flag set) rather than one rejection wiping the whole batch.
-  const refreshPool = useCallback(async () => {
-    const owner = accounts.lender.address;
-    const num = (s: unknown) => Number((s as { result?: unknown }).result ?? s);
-    const read = async (label: string, sim: () => Promise<unknown>, apply: (v: unknown) => void) => {
-      try {
-        apply(await sim());
-      } catch (e) {
-        console.warn(`pool read failed: ${label}`, e);
-        setReadFailed(true);
-      }
-    };
-    await Promise.all([
-      read('share balance', () => shares.methods.balance_of_public(owner).simulate({ from: owner }), (s) =>
-        setShareBalance(BigInt(num(s))),
-      ),
-      // price/share = assets per share. convert_to_assets truncates integer division, so probe with
-      // 1e9 shares and divide back out — a single repayment's interest on a ~100k pool moves the
-      // price by ~1e-5..1e-3, which a 1e6 probe + 4dp display could render as no change at all.
-      read('share price', () => vault.methods.convert_to_assets(1_000_000_000n).simulate({ from: owner }), (s) =>
-        setSharePrice(num(s) / 1_000_000_000),
-      ),
-      // The lender's spendable USDC (public balance).
-      read('wallet balance', () => token.methods.balance_of_public(owner).simulate({ from: owner }), (s) =>
-        setLenderBal(num(s)),
-      ),
-      read('share supply', () => shares.methods.total_supply().simulate({ from: owner }), (s) =>
-        setShareSupply(num(s)),
-      ),
-      // The vault's liquid USDC = deposits + repayments − disbursements.
-      // This is what's available to lend out right now (whole token units).
-      read('vault liquidity', () => token.methods.balance_of_public(vault.address).simulate({ from: owner }), (s) =>
-        setVaultLiquid(num(s)),
-      ),
-      // Principal currently out on loan.
-      read('loans outstanding', () => vault.methods.total_value_of_loans().simulate({ from: owner }), (s) =>
-        setPoolLoans(num(s)),
-      ),
-      // Contract's own definition: liquid balance + total_value_of_loans.
-      read('total assets', () => vault.methods.total_assets().simulate({ from: owner }), (s) =>
-        setPoolAssets(num(s)),
-      ),
-      // Flows + pool loan stats from public Transfer logs (node query, not a contract simulate).
-      read('portfolio flows', () => fetchPortfolioFlows(token.address, shares.address, vault.address, owner), (v) =>
-        setFlows(v as PortfolioFlows),
-      ),
-      // Recorded loan write-downs (reads 0 until mark_default writes it — see state comment).
-      read('pool defaults', () => vault.methods.total_value_of_defaults().simulate({ from: owner }), (s) =>
-        setPoolDefaults(num(s)),
-      ),
-    ]);
-  }, [shares, vault, token, accounts]);
-
-  useEffect(() => {
-    void refreshPool();
-    // Poll while the screen is open: repayments land from the borrower side, so there is no local
-    // tx event to hook — 8s keeps the price/liquidity current without hammering the node.
-    const t = setInterval(() => void refreshPool(), 8_000);
-    return () => clearInterval(t);
-  }, [refreshPool]);
+  const { accounts } = useAztec();
+  // Pool + position reads via the shared last-good cache (resourceCache + usePoolSummary). The value
+  // SURVIVES navigation, so returning to the pool renders real figures instantly with no fixture
+  // flash; `loading` is true only on the FIRST load (nothing cached) — the cue to show skeletons.
+  // Each field is null only when ITS read failed (readFailed set), so the `?? fixture` fallbacks
+  // below now read as demo-data-on-failure, not as a mid-load placeholder.
+  const poolState = usePoolSummary();
+  const data = poolState.data;
+  const loading = isFirstLoad(poolState);
+  const shareBalance = data?.sharesOwned ?? null; // whole shares (number | null)
+  const sharePrice = data?.sharePrice ?? null;
+  const lenderBal = data?.lenderBal ?? null;
+  const shareSupply = data?.shareSupply ?? null;
+  const vaultLiquid = data?.vaultLiquid ?? null;
+  const poolLoans = data?.poolLoans ?? null;
+  const poolAssets = data?.poolAssets ?? null;
+  const poolDefaults = data?.poolDefaults ?? null;
+  const flows = data?.flows ?? null;
+  const readFailed = data?.readFailed ?? false;
+  // One-liner skeleton gate for Stat/KV values (both accept ReactNode) while first-loading.
+  const sk = (w: number, node: ReactNode): ReactNode => (loading ? <Skeleton width={w} height={20} /> : node);
 
   const available = lenderBal ?? WALLET.lenderBalance;
 
@@ -248,7 +189,9 @@ export function LenderOverviewScreen() {
               {fmtAddr(accounts.lender.address.toString())}
             </span>
             <br />
-            <span style={{ color: T.text }}>${available.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>
+              {loading ? <Skeleton width={140} height={12} /> : `$${available.toLocaleString()} USDC available`}
+            </span>
           </div>
         </div>
 
@@ -287,7 +230,7 @@ export function LenderOverviewScreen() {
                   color: T.text,
                 }}
               >
-                ${Math.round(positionValue).toLocaleString()}
+                {loading ? <Skeleton width={170} height={48} /> : `$${Math.round(positionValue).toLocaleString()}`}
               </div>
             </div>
             <div>
@@ -313,11 +256,15 @@ export function LenderOverviewScreen() {
                   color: T.accent,
                 }}
               >
-                {totalYieldEarned !== null
-                  ? fmtSigned(totalYieldEarned)
-                  : basisLoadedEmpty
-                    ? '—'
-                    : `+$${LENDER_POSITION.yieldEarned.toLocaleString()}`}
+                {loading ? (
+                  <Skeleton width={120} height={34} />
+                ) : totalYieldEarned !== null ? (
+                  fmtSigned(totalYieldEarned)
+                ) : basisLoadedEmpty ? (
+                  '—'
+                ) : (
+                  `+$${LENDER_POSITION.yieldEarned.toLocaleString()}`
+                )}
               </div>
               <div
                 style={{
@@ -339,13 +286,10 @@ export function LenderOverviewScreen() {
             </div>
             <Stat
               label="net APY"
-              value={
-                liveApy !== null
-                  ? `${liveApy.toFixed(1)}%`
-                  : flows !== null
-                    ? '—'
-                    : `${LENDER_POSITION.netApy}%`
-              }
+              value={sk(
+                60,
+                liveApy !== null ? `${liveApy.toFixed(1)}%` : flows !== null ? '—' : `${LENDER_POSITION.netApy}%`,
+              )}
               sub={
                 liveApy !== null
                   ? 'annualised since first deposit'
@@ -356,8 +300,8 @@ export function LenderOverviewScreen() {
             />
             <Stat
               label="shares owned"
-              value={sharesOwned}
-              sub={`${poolOwnershipPct.toFixed(poolOwnershipPct < 1 ? 2 : 0)}% of pool`}
+              value={sk(80, sharesOwned)}
+              sub={loading ? '' : `${poolOwnershipPct.toFixed(poolOwnershipPct < 1 ? 2 : 0)}% of pool`}
             />
           </div>
           <div
@@ -370,16 +314,16 @@ export function LenderOverviewScreen() {
               paddingTop: 12,
             }}
           >
-            <Stat label="available to lend" value={fmtUsd(availableToLend)} sub="vault liquidity, live" />
+            <Stat label="available to lend" value={sk(90, fmtUsd(availableToLend))} sub="vault liquidity, live" />
             <Stat
               label="outstanding loans"
-              value={fmtUsd(outstandingLoans)}
-              sub={`${Math.round(utilisation)}% utilisation`}
+              value={sk(90, fmtUsd(outstandingLoans))}
+              sub={loading ? '' : `${Math.round(utilisation)}% utilisation`}
             />
-            <Stat label="total pool value" value={fmtUsd(totalPoolValue)} sub="liquid + loans" />
+            <Stat label="total pool value" value={sk(90, fmtUsd(totalPoolValue))} sub="liquid + loans" />
             <Stat
               label="LP shares"
-              value={Math.round(lpSupply).toLocaleString('en-US')}
+              value={sk(80, Math.round(lpSupply).toLocaleString('en-US'))}
               sub="in circulation"
             />
           </div>
@@ -410,36 +354,39 @@ export function LenderOverviewScreen() {
           >
             <SectionOpener label="Share accounting" />
             <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <KV label="Shares owned" value={sharesOwned} big />
+              <KV label="Shares owned" value={sk(80, sharesOwned)} big />
               <KV
                 label="Cost basis"
-                value={
+                value={sk(
+                  90,
                   liveCostBasis !== null
                     ? `$${Math.round(liveCostBasis).toLocaleString()}`
                     : basisLoadedEmpty
                       ? '—'
-                      : `$${LENDER_POSITION.costBasis.toLocaleString()}`
-                }
+                      : `$${LENDER_POSITION.costBasis.toLocaleString()}`,
+                )}
               />
               <KV
                 label="Avg. purchase price"
-                value={
+                value={sk(
+                  120,
                   avgPurchasePrice !== null
                     ? `$${avgPurchasePrice.toFixed(6)} / share`
                     : basisLoadedEmpty
                       ? '—'
-                      : `$${LENDER_POSITION.avgPurchasePrice.toFixed(4)} / share`
-                }
+                      : `$${LENDER_POSITION.avgPurchasePrice.toFixed(4)} / share`,
+                )}
               />
               <KV
                 label="Current share price"
-                value={
+                value={sk(
+                  120,
                   sharePrice !== null
                     ? `$${sharePrice.toFixed(6)} / share`
                     : readFailed
                       ? '— (live read failed)'
-                      : `$${currentSharePrice.toFixed(4)} / share`
-                }
+                      : `$${currentSharePrice.toFixed(4)} / share`,
+                )}
               />
             </div>
             <div style={{ height: 1, background: T.ruleSoft, margin: '14px 0' }} />
@@ -464,11 +411,15 @@ export function LenderOverviewScreen() {
                   color: T.accent,
                 }}
               >
-                {unrealisedYield !== null
-                  ? `${unrealisedYield < 0 ? '−' : '+'}$${Math.abs(unrealisedYield).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
-                  : basisLoadedEmpty
-                    ? '—'
-                    : `+$${LENDER_POSITION.yieldEarned.toLocaleString()}`}
+                {loading ? (
+                  <Skeleton width={110} height={26} />
+                ) : unrealisedYield !== null ? (
+                  `${unrealisedYield < 0 ? '−' : '+'}$${Math.abs(unrealisedYield).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+                ) : basisLoadedEmpty ? (
+                  '—'
+                ) : (
+                  `+$${LENDER_POSITION.yieldEarned.toLocaleString()}`
+                )}
               </span>
             </div>
             <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
@@ -488,19 +439,20 @@ export function LenderOverviewScreen() {
                   younger than 30d the total IS the trailing-30d figure; older → '—', never wrong. */}
               <Stat
                 label="earned · 30d"
-                value={
+                value={sk(
+                  90,
                   flows === null
                     ? `+$${LENDER_POSITION.earned30d.toLocaleString()}`
                     : earned30d !== null
                       ? fmtSigned(earned30d)
-                      : '—'
-                }
+                      : '—',
+                )}
                 sub={liveApy !== null ? `≈ ${liveApy.toFixed(1)}% APY` : flows !== null ? 'APY — needs ≥ 1h' : '≈ APY pending'}
               />
               {/* Pool-wide, from the vault's disbursement Transfer logs (vault → private borrower). */}
               <Stat
                 label="loans funded"
-                value={flows === null ? String(LENDER_POSITION.loansFunded) : String(flows.loansFunded)}
+                value={sk(40, flows === null ? String(LENDER_POSITION.loansFunded) : String(flows.loansFunded))}
                 sub={
                   flows === null
                     ? 'avg —'
@@ -513,7 +465,7 @@ export function LenderOverviewScreen() {
                   write-down (deliberately omitted in the lending contract for now). */}
               <Stat
                 label="defaults · pool"
-                value={poolDefaults === null ? '—' : fmtUsd(poolDefaults)}
+                value={sk(60, poolDefaults === null ? '—' : fmtUsd(poolDefaults))}
                 sub={
                   poolDefaults === null
                     ? 'lifetime, on-chain'

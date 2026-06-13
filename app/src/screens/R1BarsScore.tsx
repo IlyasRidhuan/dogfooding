@@ -1,10 +1,11 @@
 import { useMemo } from 'react';
 import { T, F } from '@/tokens';
-import { SectionOpener } from '@/components';
+import { SectionOpener, Skeleton } from '@/components';
 import { contributingSources, IDENTITY_WEIGHT, MAX_WEIGHTS } from '@/data/sources';
 import { MIN_SCORE, MAX_SCORE, scoreFromWeights } from '@/data/creditScore';
 import { REPUTATION } from '@/data/fixtures';
 import { displayScore } from '@/data/reputation';
+import { isFirstLoad } from '@/data/resourceCache';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useReputationSummary } from '@/aztec/useReputationSummary';
 
@@ -14,7 +15,12 @@ const VIZ_H = 560;
 /* R1 · Score — the on-chain recorded score plus the contributing sources behind it. */
 export function R1BarsScore() {
   const { pickedOptional } = useApplicationState();
-  const summary = useReputationSummary();
+  const rep = useReputationSummary();
+  const summary = rep.data;
+  // First load (nothing cached yet): show a skeleton for the score figure rather than flashing the
+  // fixture. On revisit the cached summary is already present, so this is false and the real score
+  // renders instantly.
+  const loadingScore = isFirstLoad(rep);
 
   // Identity + whatever was picked on O2 (the same set O4 scored), in canonical order.
   const contributing = useMemo(() => contributingSources(pickedOptional), [pickedOptional]);
@@ -52,20 +58,28 @@ export function R1BarsScore() {
       }}
     >
       <SectionOpener label="Your UNRUGD score" />
-      <div
-        style={{
-          fontFamily: F.serif,
-          fontSize: 120,
-          fontWeight: 300,
-          letterSpacing: '-0.05em',
-          lineHeight: 0.85,
-          color: T.text,
-        }}
-      >
-        {score}
-      </div>
+      {loadingScore ? (
+        <Skeleton width={260} height={102} style={{ margin: '4px 0' }} />
+      ) : (
+        <div
+          style={{
+            fontFamily: F.serif,
+            fontSize: 120,
+            fontWeight: 300,
+            letterSpacing: '-0.05em',
+            lineHeight: 0.85,
+            color: T.text,
+          }}
+        >
+          {score}
+        </div>
+      )}
       <div style={{ fontFamily: F.mono, fontSize: 11, color: T.stone, letterSpacing: '0.04em' }}>
-        +{sinceIdentityOnly} since identity-only · {MIN_SCORE} — {MAX_SCORE} range
+        {loadingScore ? (
+          <Skeleton width={220} height={11} />
+        ) : (
+          <>+{sinceIdentityOnly} since identity-only · {MIN_SCORE} — {MAX_SCORE} range</>
+        )}
       </div>
       <div style={{ height: 1, background: T.rule, margin: '4px 0' }} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

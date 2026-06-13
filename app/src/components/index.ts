@@ -18,3 +18,4 @@ export { ProvingModal, type ProvingModalProps } from './ProvingModal';
 export { ProveSpinner, type ProveSpinnerProps, type ProvePhase, type ProveTimes } from './ProveSpinner';
 export { PlaidConnectButton } from './PlaidConnect';
 export { BankProofInfoModal } from './BankProofInfoModal';
+export { Skeleton, SkeletonText, type SkeletonProps } from './Skeleton';

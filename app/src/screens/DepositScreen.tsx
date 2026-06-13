@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -9,11 +9,14 @@ import {
   PrimaryBtn,
   ProvingModal,
   SectionOpener,
+  Skeleton,
   Stat,
   StatusBadge,
 } from '@/components';
 import { LENDER_POSITION, POOL, WALLET } from '@/data/fixtures';
 import { fmtAddr } from '@/data/loans';
+import { isFirstLoad } from '@/data/resourceCache';
+import { usePoolSummary, refreshPoolSummary } from '@/data/usePoolSummary';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 import { Fr } from '@aztec/aztec.js/fields';
@@ -37,63 +40,25 @@ const fmtSharesInt = (n: number) => Math.round(n).toLocaleString('en-US');
 
 export function DepositScreen() {
   const nav = useNavigate();
-  const {accounts, wallet, token, shares, vault} = useAztec();
+  const env = useAztec();
+  const { accounts, wallet, token, shares, vault } = env;
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
   const [selectedIdx, setSelectedIdx] = useState<number | null>(2); // $50,000 default
 
-  // Live vault/position reads (fall back to fixtures until loaded). Shares + amounts are whole units.
-  const [lenderBal, setLenderBal] = useState<number | null>(null);
-  const [sharePrice, setSharePrice] = useState<number | null>(null);
-  const [sharesOwned, setSharesOwned] = useState<number | null>(null);
-  const [poolAssets, setPoolAssets] = useState<number | null>(null);
-  const [poolLoans, setPoolLoans] = useState<number | null>(null);
-  const [shareSupply, setShareSupply] = useState<number | null>(null);
-  // True once any live read has failed — keeps fixture values from silently passing as live data.
-  const [readFailed, setReadFailed] = useState(false);
-
-  // Named fetcher so the reads re-run after a deposit (the deposit moves price, supply and both
-  // balances) and on a poll while the screen is open. Reads fail independently and get logged
-  // instead of one rejection silently wiping the whole batch.
-  const refreshPool = useCallback(async () => {
-    const owner = accounts.lender.address;
-    const num = (s: unknown) => Number((s as { result?: unknown }).result ?? s);
-    const read = async (label: string, sim: () => Promise<unknown>, apply: (v: unknown) => void) => {
-      try {
-        apply(await sim());
-      } catch (e) {
-        console.warn(`pool read failed: ${label}`, e);
-        setReadFailed(true);
-      }
-    };
-    await Promise.all([
-      read('wallet balance', () => token.methods.balance_of_public(owner).simulate({ from: owner }), (s) =>
-        setLenderBal(num(s)),
-      ),
-      // share price = assets per share; convert_to_assets truncates, so probe with 1e9 shares —
-      // a 1e6 probe rounds away the ~1e-5 price moves a single small repayment produces.
-      read('share price', () => vault.methods.convert_to_assets(1_000_000_000n).simulate({ from: owner }), (s) =>
-        setSharePrice(num(s) / 1_000_000_000),
-      ),
-      read('shares owned', () => shares.methods.balance_of_public(owner).simulate({ from: owner }), (s) =>
-        setSharesOwned(num(s)),
-      ),
-      read('total assets', () => vault.methods.total_assets().simulate({ from: owner }), (s) =>
-        setPoolAssets(num(s)),
-      ),
-      read('loans outstanding', () => vault.methods.total_value_of_loans().simulate({ from: owner }), (s) =>
-        setPoolLoans(num(s)),
-      ),
-      read('share supply', () => shares.methods.total_supply().simulate({ from: owner }), (s) =>
-        setShareSupply(num(s)),
-      ),
-    ]);
-  }, [token, shares, vault, accounts]);
-
-  useEffect(() => {
-    void refreshPool();
-    const t = setInterval(() => void refreshPool(), 8_000);
-    return () => clearInterval(t);
-  }, [refreshPool]);
+  // Pool/position reads via the shared last-good cache (resourceCache + usePoolSummary): warm when
+  // arriving from the pool overview (no fixture flash), polled while open, and re-readable after a
+  // deposit via refreshPoolSummary(). `loading` (first load only) gates the headline figures with
+  // skeletons; a field is null only when its read failed -> the `?? fixture` fallbacks read as demo.
+  const poolState = usePoolSummary();
+  const data = poolState.data;
+  const loading = isFirstLoad(poolState);
+  const lenderBal = data?.lenderBal ?? null;
+  const sharePrice = data?.sharePrice ?? null;
+  const sharesOwned = data?.sharesOwned ?? null;
+  const poolAssets = data?.poolAssets ?? null;
+  const poolLoans = data?.poolLoans ?? null;
+  const shareSupply = data?.shareSupply ?? null;
+  const readFailed = data?.readFailed ?? false;
 
   const available = lenderBal ?? WALLET.lenderBalance;
   const livePrice = sharePrice ?? POOL.sharePrice;
@@ -168,8 +133,9 @@ export function DepositScreen() {
         },
       ]);
       // The tx is mined by the time runProving resolves (the flow awaits the receipt), so this
-      // re-read picks up the post-deposit price/supply/balances immediately.
-      await refreshPool();
+      // re-read picks up the post-deposit price/supply/balances immediately (shared cache, so the
+      // pool overview reflects it too on return).
+      await refreshPoolSummary(env);
       // What was ACTUALLY minted (the contract rounds down at execution-time price): freeze the
       // displayed "shares purchased" on the balance delta so the polled price can't drift it.
       const after = await shares.methods.balance_of_public(lender).simulate({ from: lender });
@@ -256,7 +222,9 @@ export function DepositScreen() {
               {fmtAddr(accounts.lender.address.toString())}
             </span>
             <br />
-            <span style={{ color: T.text }}>${available.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>
+              {loading ? <Skeleton width={140} height={12} /> : `$${available.toLocaleString()} USDC available`}
+            </span>
           </div>
         </div>
 
@@ -295,16 +263,20 @@ export function DepositScreen() {
                   color: T.text,
                 }}
               >
-                {fmtUsd(poolSize)}
+                {loading ? <Skeleton width={130} height={34} /> : fmtUsd(poolSize)}
               </div>
             </div>
             <Stat
               label="share price"
-              value={`$${livePrice.toFixed(6)}`}
+              value={loading ? <Skeleton width={90} height={20} /> : `$${livePrice.toFixed(6)}`}
               sub={readFailed ? 'live read failed — demo data' : 'NAV, live'}
             />
             <Stat label="net APY" value={`${POOL.netApy}%`} sub="trailing 30d" />
-            <Stat label="utilisation" value={`${Math.round(utilisation)}%`} sub={`${fmtUsd(poolLoans ?? 0)} lent`} />
+            <Stat
+              label="utilisation"
+              value={loading ? <Skeleton width={50} height={20} /> : `${Math.round(utilisation)}%`}
+              sub={loading ? '' : `${fmtUsd(poolLoans ?? 0)} lent`}
+            />
           </div>
         </div>
 

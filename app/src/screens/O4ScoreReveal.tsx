@@ -33,7 +33,7 @@ export function O4ScoreReveal() {
   // strikes (assert_score computes net = max(0, positive - strikes) and asserts equality). Prefer
   // the on-chain summary (recorded score + strikes); the weight-derived figure covers the gap
   // before the summary loads (and equals the recorded composite when no strikes exist).
-  const summary = useReputationSummary();
+  const { data: summary } = useReputationSummary();
   const weightScore = useMemo(
     () => scoreFromWeights(contributing.reduce((sum, s) => sum + s.weight, 0), MAX_WEIGHTS),
     [contributing]
