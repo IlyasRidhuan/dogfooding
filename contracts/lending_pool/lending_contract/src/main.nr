@@ -73,10 +73,13 @@ pub contract Lending {
         status: u8,
     }
 
-    #[derive(Eq, Packable)]
+    // MW Note: added loan_id as part of completion flow for easier getters/match diagram - probably dont need both
+    // (TODO(MW)): look into why we had owner_id here, can prove ownership via H(owner_id, stuff) -> loan_id)
+    #[derive(Eq, Packable, Serialize, Deserialize)]
     #[note]
     pub struct RepaymentReceipt {
-        owner_id: Field,
+        // owner_id: Field,
+        loan_id: Field,
         loan_terms: LoanTerms,
         total_repaid: u128,
         /// TODO: Always CLOSED atm - remove? (Diagram says can be CURED but thats used to signify paid but late)
@@ -278,7 +281,8 @@ pub contract Lending {
                 .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
             // Make repayment receipt
             let new_note = RepaymentReceipt {
-                owner_id,
+                // owner_id,
+                loan_id,
                 loan_terms: note.loan_terms,
                 total_repaid: schedule.total_owed,
                 loan_status: CLOSED,
@@ -287,6 +291,19 @@ pub contract Lending {
                 MessageDelivery.ONCHAIN_CONSTRAINED,
             );
             self.enqueue_self.update_loan_status(loan_id, 0, true);
+            // Claude frontend explanation vs screens:
+            // =====
+            // TODO(completion): this is the spot to reward a clean payoff. The completion screen
+            // shows a reputation bump ("763 +39") that is currently a hard-coded fixture because
+            // nothing on-chain moves it. To make it real, enqueue a call into the reputation
+            // contract here, e.g. `self.call(Reputation::at(rep_addr).record_repaid_loan(owner_id,
+            // note.loan_status))`, crediting an on-time (GOOD_STANDING) vs late (CURED) payoff
+            // differently, and store the reputation address as a PublicImmutable set in the
+            // constructor (like `vault_contract`). The app would then read the new score instead of
+            // the fixture (P3LoanComplete's reputation card). Until then it stays a fixture.
+            // =====
+            // TODO: bump reputation via reputation contract here
+
             // The amount to pay to finalise the loan is subtle, needs to absorb any dust remainder
             schedule.total_owed - schedule.repayment_amount * (note.current_payment_count as u128)
         } else {
@@ -326,6 +343,14 @@ pub contract Lending {
         owner: AztecAddress,
     ) -> BoundedVec<LoanNote, MAX_NOTES_PER_PAGE> {
         self.storage.active_loans.at(owner).view_notes(NoteViewerOptions::new())
+    }
+
+    /// Read the caller's repayment receipts off-chain, via the PXE's discovered notes (utility, not a tx).
+    #[external("utility")]
+    unconstrained fn get_repayment_receipts(
+        owner: AztecAddress,
+    ) -> BoundedVec<RepaymentReceipt, MAX_NOTES_PER_PAGE> {
+        self.storage.repayment_receipts.at(owner).view_notes(NoteViewerOptions::new())
     }
 
     /// Derive the repayment schedule from loan terms. Pure + deterministic, so

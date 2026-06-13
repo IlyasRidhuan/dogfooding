@@ -1,4 +1,5 @@
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
   Chrome,
@@ -10,11 +11,49 @@ import {
   Stat,
   StatusBadge,
 } from '@/components';
+import { completionSummary, fetchReceiptByDisplayId, type CompletionSummary } from '@/data/loans';
+import { useAztec } from '@/aztec/AztecProvider';
+
+const fmtUsd = (n: number) =>
+  n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function P3LoanComplete() {
   const nav = useNavigate();
+  const { loanId } = useParams<{ loanId: string }>();
+  const id = loanId ?? 'L-0182';
+  const { accounts, lending } = useAztec();
+
+  // Read the RepaymentReceipt minted on payoff (a receipt exists iff the loan is closed). PXE note
+  // discovery can lag the closing tx, so retry briefly; falls back to fixtures if none is found.
+  const [summary, setSummary] = useState<CompletionSummary | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      for (let i = 0; i < 6 && !cancelled; i++) {
+        const r = await fetchReceiptByDisplayId(lending, accounts.borrower.address, id).catch(() => null);
+        if (r && !cancelled) {
+          setSummary(completionSummary(r));
+          return;
+        }
+        await sleep(1000);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts, id]);
+
+  const label = summary ? summary.label : 'Studio runway, Q3';
+  const paymentsTotal = summary ? summary.paymentsTotal : 18;
+  const totalPaid = summary ? summary.totalPaid : 13413.6;
+  const totalInterest = summary ? summary.totalInterest : 913.6;
+  const termMonths = summary ? summary.termMonths : 18;
+  const lastPayment = summary ? summary.lastPayment : 745.2;
+  const rate = summary ? summary.rate : 7.2;
+
   return (
-    <Chrome tab="UNRUGD — loan paid off" url="unrugd.xyz/loans/L-0182/closed" navActive="loans">
+    <Chrome tab="UNRUGD — loan paid off" url={`unrugd.xyz/loans/${id}/closed`} navActive="loans">
       <div
         style={{
           padding: '24px 48px 16px',
@@ -55,7 +94,7 @@ export function P3LoanComplete() {
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <SectionOpener label="Loan №L-0182 · Studio runway, Q3">
+          <SectionOpener label={`Loan №${id} · ${label}`}>
             <StatusBadge status="paid" />
           </SectionOpener>
           <div
@@ -115,12 +154,12 @@ export function P3LoanComplete() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds paid={18} />
+                <ProgressDiamonds total={paymentsTotal} paid={paymentsTotal} />
               </div>
             </div>
-            <Stat label="paid" value="$13,413" sub="18 of 18" />
-            <Stat label="term" value="18 mo" sub="on time" />
-            <Stat label="rate" value="7.2%" sub="fixed" />
+            <Stat label="paid" value={`$${Math.round(totalPaid).toLocaleString()}`} sub={`${paymentsTotal} of ${paymentsTotal}`} />
+            <Stat label="term" value={`${termMonths} mo`} sub="on time" />
+            <Stat label="rate" value={`${rate}%`} sub="fixed" />
           </div>
         </div>
 
@@ -146,13 +185,13 @@ export function P3LoanComplete() {
                 color: T.text,
               }}
             >
-              $745.20
+              ${fmtUsd(lastPayment)}
             </div>
             <div style={{ height: 1, background: T.ruleSoft, margin: '12px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <KV label="Total paid" value="$13,413.60" />
-              <KV label="Total interest" value="$913.60" />
-              <KV label="Term" value="18 mo · on time" />
+              <KV label="Total paid" value={`$${fmtUsd(totalPaid)}`} />
+              <KV label="Total interest" value={`$${fmtUsd(totalInterest)}`} />
+              <KV label="Term" value={`${termMonths} mo · on time`} />
               <KV label="Late / missed" value="0" />
             </div>
             <div style={{ marginTop: 12 }}>
@@ -181,6 +220,8 @@ export function P3LoanComplete() {
             </div>
             <div style={{ height: 1, background: T.ruleSoft, margin: '12px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+              {/* Reputation isn't moved on-chain by `repay` yet (see the TODO in the contract's repay
+                  final branch), so these stay seeded figures. */}
               <KV label="On-time payments" value="18 / 18" />
               <KV label="Loans repaid" value="4" />
               <KV label="Default rate" value="0%" />
