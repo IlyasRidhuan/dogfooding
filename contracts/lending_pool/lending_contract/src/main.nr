@@ -29,6 +29,7 @@ pub contract Lending {
     global LATE: u8 = 2;
     global CURED: u8 = 3;
     global DEFAULT: u8 = 4;
+    // TODO Credit Line statuses? (1 = active for credit lines, other status not currently used)
     global DEFAULT_GRACE_SECS: u64 = 30 * 86_400; // overdue past the due date this long -> default-able
 
     #[derive(Eq, Packable, Serialize, Deserialize)]
@@ -66,9 +67,9 @@ pub contract Lending {
         owner_id: Field,
         limit: u128,
         drawn: u128,
-        // Use an id for the loan now.
+        /// Use an id for the loan now.
         loan_count: u32,
-        // Active / Default / Inactive
+        /// Active / Default / Inactive /// MW Note: NOT the same constants as loan_status - diff scale (active = 1)
         status: u8,
     }
 
@@ -172,6 +173,7 @@ pub contract Lending {
         let owner = self.msg_sender();
         // TODO: Credit line limit should be derived from reputation
         let limit = 1000000000;
+        // TODO(default): use status constants
         let initial_note = CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: 1 };
         self.storage.credit_lines.at(owner).initialize(initial_note).deliver(
             MessageDelivery.ONCHAIN_CONSTRAINED,
@@ -204,7 +206,7 @@ pub contract Lending {
                     drawn: note.drawn + loan_terms.principal,
                     limit: note.limit,
                     loan_count: note.loan_count + 1,
-                    status: note.status,
+                    status: note.status, // TODO(default): update? and use status constants
                 }
             })
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
@@ -225,7 +227,7 @@ pub contract Lending {
                     loan_terms,
                     current_payment_count: 0,
                     starting_timestamp: self.context.get_anchor_block_header().timestamp(),
-                    loan_status: 0,
+                    loan_status: GOOD_STANDING,
                 },
             )
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
@@ -270,7 +272,7 @@ pub contract Lending {
                         limit: credit_line.limit,
                         drawn: credit_line.drawn - note.loan_terms.principal,
                         loan_count: credit_line.loan_count,
-                        status: credit_line.status,
+                        status: credit_line.status, // TODO(default): update? and use status constants
                     }
                 })
                 .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
@@ -279,7 +281,7 @@ pub contract Lending {
                 owner_id,
                 loan_terms: note.loan_terms,
                 total_repaid: schedule.total_owed,
-                loan_status: note.loan_status,
+                loan_status: CLOSED,
             };
             self.storage.repayment_receipts.at(owner).insert(new_note).deliver(
                 MessageDelivery.ONCHAIN_CONSTRAINED,
@@ -294,7 +296,7 @@ pub contract Lending {
                 loan_terms: note.loan_terms,
                 current_payment_count: note.current_payment_count + 1,
                 starting_timestamp: note.starting_timestamp,
-                loan_status: note.loan_status,
+                loan_status: note.loan_status, // TODO(default): update?
             };
             self.storage.active_loans.at(owner).insert(new_note).deliver(
                 MessageDelivery.ONCHAIN_CONSTRAINED,
