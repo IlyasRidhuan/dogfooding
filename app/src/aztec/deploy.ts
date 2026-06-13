@@ -17,7 +17,7 @@ await wallet.createSchnorrAccount(admin.secret, admin.salt);
 // 2) Deploy the AIP-4626 vault contract
 // 3) Deploy the lending contract
 
-import {TokenContract} from './artifacts/Token';
+import { TokenContract } from './artifacts/Token';
 import { LendingContract } from "./artifacts/Lending";
 import { VaultContract } from "./artifacts/Vault";
 

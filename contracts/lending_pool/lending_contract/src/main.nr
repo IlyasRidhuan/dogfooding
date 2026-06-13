@@ -47,7 +47,8 @@ pub contract Lending {
         loan_terms: LoanTerms,
         current_payment_count: u32,
         starting_timestamp: u64,
-        /// GOOD_STANDING / LATE
+        /// TODO: Always GOOD_STANDING atm - add LATE in a private set_late, DEFAULT in default flow,
+        /// CLOSED... never? notes are nullified when closed
         loan_status: u8,
     }
 
@@ -77,7 +78,7 @@ pub contract Lending {
         owner_id: Field,
         loan_terms: LoanTerms,
         total_repaid: u128,
-        /// GOOD_STANDING / LATE
+        /// TODO: Always CLOSED atm - remove? (Diagram says can be CURED but thats used to signify paid but late)
         loan_status: u8,
     }
 
@@ -85,7 +86,7 @@ pub contract Lending {
     pub struct LoanStatusPublic {
         // When the next payment is due
         next_heartbeat_ts: u64,
-        /// GOOD_STANDING / LATE
+        /// GOOD_STANDING / CLOSED / LATE / CURED / DEFAULT
         loan_status: u8,
     }
 
@@ -111,6 +112,7 @@ pub contract Lending {
         self.storage.vault_contract.initialize(vault);
     }
 
+    // MW Note: why two fns (set/update) here? just easier to have a simple one to init and one to update existing?
     #[external("public")]
     #[only_self]
     fn set_loan_status(loan_id: Field, next_heartbeat_ts: u64) {
@@ -125,8 +127,10 @@ pub contract Lending {
         let mut s = self.storage.loan_status.at(loan_id).read();
         if closed {
             s.loan_status = CLOSED;
+            // MW Note: not resetting next_heartbeat_ts here since next_heartbeat_ts == 0 is used as signifier for non-existent loan.
+            // TODO make sure all getters etc check status before referencing heartbeat
         } else {
-            // If the loan_status was late, we dont go back to GOOD_STANDING, insteade it's just CURED
+            // If the loan_status was late, we dont go back to GOOD_STANDING, instead it's just CURED
             if s.loan_status == LATE {
                 s.loan_status = CURED;
             } else {
@@ -242,6 +246,8 @@ pub contract Lending {
         let options = NoteGetterOptions::new()
             .select(LoanNote::properties().loan_id, Comparator.EQ, loan_id)
             .set_limit(1);
+        // TODO(MW): Double check how set_limit works here - assuming below is constrained to return either 0 or 1 notes.
+        // If so we should be ok to check len is 1 since uniqueness should be guaranteed by incrementing loan count in draw_down.
         let notes = self.storage.active_loans.at(owner).pop_notes(options);
         assert(notes.len() == 1, "Loan Not Found");
 
