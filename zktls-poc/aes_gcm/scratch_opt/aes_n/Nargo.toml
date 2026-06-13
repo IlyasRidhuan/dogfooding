@@ -1,0 +1,7 @@
+[package]
+name = "aes_n"
+type = "bin"
+authors = [""]
+
+[dependencies]
+aes128 = { path = "../../aes128_lib" }

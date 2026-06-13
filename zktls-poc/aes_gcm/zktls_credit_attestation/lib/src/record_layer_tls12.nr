@@ -16,15 +16,15 @@
 //!    `AeadRecord.ciphertext`/`ct_len` here are JUST the ciphertext (the relay/capture client strips
 //!    the explicit nonce + trailing tag and exposes them separately as `explicit_nonce` / `tag`).
 //!
-//! Commitment definition (cipher-agnostic shape, mirrors the ChaCha circuit so the relay computes
-//! the SAME value): we fold the on-the-wire record header + explicit nonce into the preimage so the
-//! commitment binds the exact bytes the relay forwarded.
-//!   ct_commitment = SHA256( aad13[13] || explicit_nonce[8] || tag[16] || SHA256(ciphertext[0..ct_len]) )
-//! NOTE: the relay-side commitment formula MUST be updated to match (it currently uses the TLS1.3
-//! 5-byte-header shape). See docs/zktls-credit-attestation-circuit.md.
+//! Commitment definition: a single Field via Poseidon2 (see `msg_spec.nr`, the authoritative spec the
+//! relay also follows):
+//!   ct_commitment = Poseidon2([ pack_be(aad13), pack_be(explicit_nonce8), pack_be(tag16),
+//!                               poseidon2_bytes(ciphertext[0..ct_len]) ])
+//! The inner `poseidon2_bytes(ciphertext)` is the key-independent, collision-resistant ciphertext
+//! digest. (Replaced the old SHA256(...||SHA256(ct)) shape; only the hash family changed.)
 
 use crate::MAX_PT_BYTES;
-use sha256::sha256_var;
+use crate::msg_spec;
 
 pub struct AeadRecord {
     pub seq: u64, // record sequence number (goes into the 13-byte AAD, NOT the nonce in TLS 1.2)
@@ -80,27 +80,11 @@ pub fn assert_aad_consistent(rec: AeadRecord) {
     assert(len_from_aad == rec.ct_len, "AAD plaintext_length != ciphertext length");
 }
 
-/// Compute the per-record ciphertext commitment. Mirrors the ChaCha circuit's
-/// SHA256(header || tag || SHA256(ct)) shape, but the fixed-length prefix is now the 13-byte TLS 1.2
-/// AAD + the 8-byte explicit nonce (so the commitment binds the on-the-wire GCM framing the relay saw).
-///   preimage = aad(13) || explicit_nonce(8) || tag(16) || SHA256(ct[0..ct_len])(32) = 69 bytes
-pub fn commitment(rec: AeadRecord) -> [u8; 32] {
-    let ct_digest = sha256_var(rec.ciphertext, rec.ct_len);
-
-    let mut pre: [u8; 69] = [0; 69];
-    for i in 0..13 {
-        pre[i] = rec.aad[i];
-    }
-    for i in 0..8 {
-        pre[13 + i] = rec.explicit_nonce[i];
-    }
-    for i in 0..16 {
-        pre[21 + i] = rec.tag[i];
-    }
-    for i in 0..32 {
-        pre[37 + i] = ct_digest[i];
-    }
-    sha256_var(pre, 69)
+/// Compute the per-record ciphertext commitment Field (the authoritative `msg_spec::record_commitment`
+/// shape). Binds the on-the-wire GCM framing (aad/nonce/tag) the relay saw plus a key-independent
+/// Poseidon2 digest of the ciphertext bytes. The relay computes the identical Field.
+pub fn commitment(rec: AeadRecord) -> Field {
+    msg_spec::record_commitment(rec.aad, rec.explicit_nonce, rec.tag, rec.ciphertext, rec.ct_len)
 }
 
 // ---------------------------------------------------------------------------------------------

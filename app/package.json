@@ -12,6 +12,7 @@
   "dependencies": {
     "@aztec/accounts": "4.3.0",
     "@aztec/aztec.js": "4.3.0",
+    "@aztec/bb.js": "file:../../aztec-packages-private/barretenberg/ts",
     "@aztec/noir-contracts.js": "4.3.0",
     "@aztec/wallets": "4.3.0",
     "cors": "^2.8.6",

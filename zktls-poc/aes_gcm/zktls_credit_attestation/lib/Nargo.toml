@@ -7,6 +7,10 @@ authors = ["UNRUGD zkTLS - in-ZK AES-128-GCM / TLS 1.2 ciphertext attestation (s
 att_verifier_lib = { path = "../../../primus_att_verifier_lib" }
 poseidon = { tag = "v0.3.0", git = "https://github.com/noir-lang/poseidon" }
 sha256 = { tag = "v0.3.0", git = "https://github.com/noir-lang/sha256" }
+# Schnorr over Grumpkin with a Poseidon2 challenge -- the relay-attestation signature scheme. The
+# local v5 barretenberg C++/bb.js Schnorr signer implements the SAME scheme (same DST + challenge),
+# so the relay's signatures verify in-circuit. See SCHNORR_FEASIBILITY.md.
+schnorr = { tag = "v0.4.0", git = "https://github.com/noir-lang/schnorr" }
 
 # AES-128 + GHASH primitives the AEAD/GCM modules use for in-ZK GCM decryption + tag verification.
 aes128 = { path = "../../aes128_lib" }

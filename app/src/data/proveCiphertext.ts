@@ -7,8 +7,8 @@
  *
  * The witness comes from the backend capturer (`app/server/capture_tls12.ts`) via
  * `fetchCapturedWitness`, already in this ABI shape (TLS 1.2 PRF key block -> AES-128-GCM record ->
- * per-record commitment -> the relay's secp256k1 signature over {host, record_commitments, time} ->
- * Finished). The circuit is ~1.03M gates.
+ * per-record Poseidon2 commitment -> the relay's Schnorr-Grumpkin-Poseidon2 signature over the
+ * Poseidon2 message Field {host, record_commitments, time} -> Finished).
  *
  * THREADING: bb.js uses worker threads only when `self.crossOriginIsolated === true` (needs
  * SharedArrayBuffer). The whole app is served with COOP+COEP (see vite.config crossOriginIsolatePlugin),
@@ -37,13 +37,14 @@ const CIRCUITS: Record<number, Circuit> = {
   10000: tier10000 as unknown as Circuit,
 };
 
-// Byte arrays encode as number[]; nested fixed arrays ([[u8;32];N]) as number[][]; u64 fields
-// (time, seq) as strings; u32 (offsets, ct_len, lens, n_records) as numbers; Field (owner_id) as
-// string.
+// Byte arrays encode as number[]; u64 fields (time, seq) as strings; u32 (offsets, ct_len, lens,
+// n_records) as numbers; Field values (owner_id, the Schnorr sig limbs, the record commitments) as
+// 0x-hex strings.
 //
-// The trust anchor is the relay's secp256k1 signature over { host, record_commitments, time }. `att`
-// is the relay attestation; the circuit asserts the host is the pinned Plaid host and that the
-// decrypted record's commitment is a member of `record_commitments[0..n_records]`.
+// The trust anchor is the relay's Schnorr-Grumpkin-Poseidon2 signature over the Poseidon2 message
+// Field bindingMessage({ host, record_commitments, time }). `att` is the relay attestation; the
+// circuit asserts the host is the pinned Plaid host and that the decrypted record's commitment Field
+// is a member of `record_commitments[0..n_records]`.
 //
 // Shapes MUST match zktls_credit_attestation/lib structs (RelayAttestation / Handshake (TLS 1.2) /
 // AeadRecord) and the witness `app/server/capture_tls12.ts` emits.
@@ -53,10 +54,14 @@ export interface CiphertextWitness {
   limit_offset: number;
   name_offset: number;
   att: {
-    signature: number[]; // relay secp256k1 signature[64]
+    // Schnorr signature (s, e) over the message Field, as the circuit's 128-bit (lo, hi) limbs.
+    sig_s_lo: string;
+    sig_s_hi: string;
+    sig_e_lo: string;
+    sig_e_hi: string;
     host: number[]; // relay-attested host, zero-padded to MAX_HOST_LEN (64)
     host_len: number;
-    record_commitments: number[][]; // [[u8;32]; MAX_RECORDS=8]
+    record_commitments: string[]; // [Field; MAX_RECORDS=8] per-record Poseidon2 commitment Fields
     n_records: number;
     time: string;
   };

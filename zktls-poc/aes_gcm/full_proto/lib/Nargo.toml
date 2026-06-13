@@ -1,0 +1,13 @@
+[package]
+name = "zktls_credit_attestation_lib"
+type = "lib"
+authors = ["UNRUGD zkTLS - in-ZK AES-128-GCM / TLS 1.2 ciphertext attestation (semi-trusted attestor model)"]
+
+[dependencies]
+att_verifier_lib = { path = "../../../primus_att_verifier_lib" }
+poseidon = { tag = "v0.3.0", git = "https://github.com/noir-lang/poseidon" }
+sha256 = { tag = "v0.3.0", git = "https://github.com/noir-lang/sha256" }
+
+# AES-128 + GHASH primitives the AEAD/GCM modules use for in-ZK GCM decryption + tag verification.
+aes128 = { path = "../../aes128_lib" }
+ghash = { path = "../../ghash_lib/lib" }

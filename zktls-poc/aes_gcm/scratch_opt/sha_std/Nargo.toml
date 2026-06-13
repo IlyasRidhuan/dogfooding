@@ -1,0 +1,5 @@
+[package]
+name = "sha_std"
+type = "bin"
+authors = [""]
+[dependencies]

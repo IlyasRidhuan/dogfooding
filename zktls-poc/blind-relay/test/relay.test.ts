@@ -1,13 +1,14 @@
 // Automated validation for the blind relay (no browser needed).
 //
-// Covers (relay-attested SNI, secp256k1 + per-record commitments):
+// Covers (relay-attested SNI, Schnorr-Grumpkin-Poseidon2 + per-record commitments):
 //  1. SNI parse from a hand-built TLS 1.3 ClientHello (and a non-CH buffer -> null).
 //  2. End-to-end correctness: a node WS client drives the relay to a local TCP
-//     server that sends back well-formed s2c TLS records; asserts the relay's
-//     per-record commitments match independently-computed ones (same formula the
-//     circuit uses), the record count, and the relay-attested SNI/host.
-//  3. The secp256k1 commitment signature verifies under the relay public key over
-//     the fixed-layout binding preimage.
+//     server that sends back a ChangeCipherSpec + well-formed encrypted s2c TLS
+//     records; asserts the relay's per-record Poseidon2 commitment FIELDS match
+//     independently-computed ones (same formula the circuit uses), the record
+//     count, and the relay-attested SNI/host.
+//  3. The Schnorr-Grumpkin-Poseidon2 commitment signature verifies under the relay
+//     public key over the Poseidon2 binding message Field.
 //
 // Run: node --experimental-strip-types test/relay.test.ts
 // (Relay is started in-process on an ephemeral port via a child process.)
@@ -21,8 +22,8 @@ import { fileURLToPath } from "node:url";
 import { WebSocket } from "ws";
 
 import { parseSniFromClientHello } from "../src/sni.ts";
-import { bindingHash, recordCommitment } from "../src/commitment.ts";
-import { verifyPrehash, publicKeyHex } from "../src/relay-key.ts";
+import { recordCommitmentTls12Gcm, bindingMessageFor } from "../src/commitment.ts";
+import { verifyMessage, publicKeyHex } from "../src/relay-key.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -158,8 +159,11 @@ async function testEndToEnd(): Promise<void> {
   const relayPort = 19443;
   const relay = await startRelay(relayPort);
 
-  // Three well-formed s2c TLS records (independently-known bytes).
-  const records = [buildRecord(80, 1), buildRecord(186, 2), buildRecord(40, 3)];
+  // A ChangeCipherSpec (type 0x14) then three encrypted s2c records (AEAD seq 0,1,2). The relay's
+  // tls12-gcm path starts the AEAD seq at the first record AFTER the CCS, committing each under its seq.
+  const ccs = Buffer.from([0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
+  const encRecords = [buildRecord(80, 1), buildRecord(186, 2), buildRecord(40, 3)];
+  const records = [ccs, ...encRecords];
   const server = await startRecordServer(records);
 
   try {
@@ -213,14 +217,21 @@ async function testEndToEnd(): Promise<void> {
     assert.ok(commitment, "commitment received");
     ok("final commitment frame received over WS");
 
-    assert.equal(commitment.alg, "secp256k1", "alg");
-    ok("commitment alg = secp256k1");
+    assert.equal(commitment.alg, "schnorr-grumpkin-poseidon2", "alg");
+    ok("commitment alg = schnorr-grumpkin-poseidon2");
 
-    // Per-record commitments match the circuit's formula, in order.
-    const expectCommits = records.map(recordCommitment);
-    assert.equal(commitment.commitment.n_records, records.length, "n_records");
-    assert.deepEqual(commitment.commitment.record_commitments, expectCommits, "record_commitments");
-    ok("relay per-record commitments match independently-computed (circuit formula)");
+    // Per-record Poseidon2 commitment FIELDS match the circuit's formula, in seq order (post-CCS).
+    const expectCommits = await Promise.all(
+      encRecords.map((rec, seq) => recordCommitmentTls12Gcm(rec, seq)),
+    );
+    assert.equal(commitment.commitment.n_records, encRecords.length, "n_records");
+    // compare as field integers (hex zero-padding may differ).
+    assert.deepEqual(
+      commitment.commitment.record_commitments.map((h: string) => BigInt(h).toString()),
+      expectCommits.map((h) => BigInt(h).toString()),
+      "record_commitments",
+    );
+    ok("relay per-record Poseidon2 commitments match independently-computed (circuit formula)");
 
     assert.equal(commitment.commitment.host, "production.plaid.com", "host");
     ok("relay-attested host = production.plaid.com (from forwarded ClientHello SNI)");
@@ -228,14 +239,17 @@ async function testEndToEnd(): Promise<void> {
     assert.equal(commitment.commitment.target, `127.0.0.1:${server.port}`, "target");
     ok("commitment target = dialed host:port");
 
-    // secp256k1 signature verifies under the relay public key over the binding hash.
-    assert.equal(commitment.relay_pubkey, publicKeyHex(), "relay pubkey");
-    const hash = bindingHash(commitment.commitment);
-    assert.ok(
-      verifyPrehash(hash, Buffer.from(commitment.signature, "hex")),
-      "signature verifies",
+    // Schnorr-Grumpkin-Poseidon2 signature verifies under the relay pubkey over the message Field.
+    assert.equal(commitment.relay_pubkey, await publicKeyHex(), "relay pubkey");
+    const message = await bindingMessageFor(commitment.commitment);
+    assert.equal("0x" + message.toString(16).padStart(64, "0"), commitment.message, "message field");
+    const verified = await verifyMessage(
+      message,
+      { lo: BigInt(commitment.signature.s_lo), hi: BigInt(commitment.signature.s_hi) },
+      { lo: BigInt(commitment.signature.e_lo), hi: BigInt(commitment.signature.e_hi) },
     );
-    ok("secp256k1 commitment signature verifies under relay public key");
+    assert.ok(verified, "signature verifies");
+    ok("Schnorr-Grumpkin-Poseidon2 commitment signature verifies under relay public key");
   } finally {
     server.close();
     relay.kill();

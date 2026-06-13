@@ -1,0 +1,7 @@
+[package]
+name = "ghash_n"
+type = "bin"
+authors = [""]
+
+[dependencies]
+ghash = { path = "../../ghash_lib/lib" }

@@ -115,8 +115,9 @@ const aztecAliases = [
   { find: '@aztec/accounts/testing', replacement: path.join(YP, 'accounts/dest/testing/index.js') },
   // @aztec/wallets/embedded (conditional export -> browser build)
   { find: '@aztec/wallets/embedded', replacement: path.join(YP, 'wallets/dest/embedded/entrypoints/browser.js') },
-  // @aztec/bb.js (conditional export "." -> browser build); lives under barretenberg/ts
-  { find: '@aztec/bb.js', replacement: path.join(AZ, 'barretenberg/ts/dest/browser/index.js') },
+  // @aztec/bb.js is a real file: dependency now (local v5, self-contained — no @aztec workspace
+  // deps), so it resolves via node_modules + its exports map's `browser` condition. No alias needed;
+  // it stays in optimizeDeps.exclude below so its wasm `new URL(...)` loading isn't broken.
   // Noir wasm packages: `module` field = web build (browser). Symlinked into yarn-project
   // node_modules as @aztec/noir-acvm_js / @aztec/noir-noirc_abi.
   { find: '@aztec/noir-acvm_js', replacement: path.join(AZ, 'noir/packages/acvm_js/web/acvm_js.js') },

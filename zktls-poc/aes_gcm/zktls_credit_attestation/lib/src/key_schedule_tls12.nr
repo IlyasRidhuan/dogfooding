@@ -113,6 +113,28 @@ fn p_sha256_2blocks<let S: u32>(secret: [u8; 48], seed: [u8; S], seed_len: u32) 
     out
 }
 
+// P_SHA256 FIRST output block only (32 bytes). The TLS 1.2 server Finished verify_data is just the
+// first 12 bytes of P_SHA256, so it needs only A(1)-block (block1); the A(2)/block2 path computed by
+// `p_sha256_2blocks` is dead work for the Finished bind. This produces a byte-identical block1 to the
+// 2-block variant (same A(1) = HMAC(secret, seed), same block1 = HMAC(secret, A(1) || seed)).
+//   A(1) = HMAC(secret, seed);   block1 = HMAC(secret, A(1) || seed)
+fn p_sha256_1block<let S: u32>(secret: [u8; 48], seed: [u8; S], seed_len: u32) -> [u8; 32] {
+    // A(1) = HMAC(secret, seed)
+    let a1 = hmac_sha256(secret, seed, seed_len);
+
+    // msg1 = A(1)(32) || seed
+    let mut msg1: [u8; 32 + S] = [0; 32 + S];
+    for i in 0..32 {
+        msg1[i] = a1[i];
+    }
+    for i in 0..S {
+        if (i as u32) < seed_len {
+            msg1[32 + i] = seed[i];
+        }
+    }
+    hmac_sha256(secret, msg1, 32 + seed_len)
+}
+
 /// Derive (server_write_key[16], server_write_IV[4]) from the master secret + the two randoms.
 ///   key_block = PRF(master_secret, "key expansion", server_random || client_random)
 ///   layout: client_write_key(16) || server_write_key(16) || client_write_IV(4) || server_write_IV(4)
@@ -155,7 +177,9 @@ pub fn assert_session(hs: Handshake, transcript_hash: [u8; 32]) {
     for i in 0..32 {
         seed[15 + i] = transcript_hash[i];
     }
-    let out = p_sha256_2blocks(hs.master_secret, seed, 47); // first 12 bytes are verify_data
+    // verify_data is the first 12 bytes of P_SHA256, which live entirely in the FIRST output block,
+    // so a single P_SHA256 block suffices (the 2-block variant's A(2)/block2 is dead work here).
+    let out = p_sha256_1block(hs.master_secret, seed, 47); // first 12 bytes are verify_data
     for i in 0..12 {
         assert(out[i] == hs.server_finished[i], "server Finished mismatch");
     }

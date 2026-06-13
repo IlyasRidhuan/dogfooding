@@ -3,16 +3,17 @@
 // Accepts a WebSocket connection from a browser (the prover), reads one JSON
 // "connect" control frame naming a target host:port, opens a raw TCP socket to
 // it, and pipes bytes VERBATIM in both directions. It is KEY-BLIND: it only ever
-// sees ChaCha20-Poly1305 ciphertext / TLS records, never keys or plaintext.
+// sees AES-128-GCM / TLS 1.2 ciphertext / records, never keys or plaintext.
 //
 // Side effects (the notary's job — relay-attested SNI):
 //   - split the server->client (s2c) byte stream into TLS records and compute a
-//     per-record commitment SHA256(header[5] ‖ tag[16] ‖ SHA256(ciphertext))
-//     (the SAME formula the circuit uses for the record it decrypts);
-//   - parse the SNI from the cleartext TLS 1.3 ClientHello it forwards;
-//   - on close, sign SHA256(host ‖ record_commitments ‖ le64(time)) with the
-//     secp256k1 relay key, log it, write it to a file, and send it back over the
-//     WS as a final "commitment" control frame.
+//     per-record commitment FIELD = Poseidon2([pack_be(aad), pack_be(nonce),
+//     pack_be(tag), poseidon2_bytes(ct)]) (the SAME formula the circuit uses);
+//   - parse the SNI from the cleartext TLS ClientHello it forwards;
+//   - on close, sign the Poseidon2 message Field bindingMessage(host,
+//     record_commitments, time) with the Schnorr-Grumpkin-Poseidon2 relay key,
+//     log it, write it to a file, and send it back over the WS as a final
+//     "commitment" control frame.
 //
 // WS message protocol (see README.md for the full spec):
 //   1. connect frame (TEXT/JSON, first message):
@@ -34,7 +35,6 @@ import { WebSocketServer, WebSocket } from "ws";
 import { parseSniFromClientHello } from "./sni.ts";
 import {
   signCommitment,
-  recordCommitment,
   recordCommitmentTls12Gcm,
   RecordSplitter,
   MAX_RECORDS,
@@ -51,11 +51,12 @@ const LISTEN_PORT = Number(process.env.RELAY_PORT ?? 9443);
 const DEFAULT_TARGET = process.env.RELAY_DEFAULT_TARGET ?? "127.0.0.1:8443";
 // Where signed commitments are written (one file per connection).
 const COMMIT_DIR = process.env.RELAY_COMMIT_DIR ?? join(__dirname, "..", "commitments");
-// Per-record commitment shape. "tls13-chacha" (default) = SHA256(header‖tag‖SHA256(ct)) for the
-// ChaCha/TLS1.3 circuit; "tls12-gcm" = SHA256(aad13‖explicit_nonce‖tag‖SHA256(ct)) for the AES-GCM
-// circuit (option-2b Plaid path). The relay stays key-blind in BOTH modes — it only reads record
-// framing. Must match the circuit the prover will use.
-const RECORD_FORMAT = process.env.RELAY_RECORD_FORMAT ?? "tls13-chacha";
+// Per-record commitment shape. Only "tls12-gcm" is supported: the AES-128-GCM / TLS 1.2 Plaid path,
+// committing rec_commit = Poseidon2([pack_be(aad13), pack_be(nonce8), pack_be(tag16),
+// poseidon2_bytes(ct)]) and signing the Poseidon2 message Field with Schnorr-Grumpkin-Poseidon2. The
+// relay stays key-blind (it reads only record framing). The legacy TLS1.3-ChaCha / SHA-256 / ECDSA
+// shape was removed in the Schnorr-Poseidon2 migration.
+const RECORD_FORMAT = process.env.RELAY_RECORD_FORMAT ?? "tls12-gcm";
 
 interface ConnState {
   target: string;
@@ -85,46 +86,40 @@ function sendJson(ws: WebSocket, obj: unknown): void {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
-function buildCommitment(st: ConnState): SignedCommitment {
+async function buildCommitment(st: ConnState): Promise<SignedCommitment> {
   // host = the relay-attested SNI if we parsed one, else the dialed hostname (an
   // IP-literal target has no SNI). The circuit pins this against the Plaid host.
   const host = st.sni ?? st.target.split(":")[0];
   const allRecords = st.s2c.done();
 
-  let record_commitments: string[];
-  if (RECORD_FORMAT === "tls12-gcm") {
-    // TLS 1.2 / AES-GCM: the s2c AEAD sequence number resets to 0 at the FIRST record after the
-    // server ChangeCipherSpec (type 0x14) and increments for EVERY encrypted record thereafter,
-    // REGARDLESS of content type (the encrypted Finished is type 0x16 seq 0; the HTTP response is
-    // type 0x17 seq 1; a trailing alert is type 0x15 seq 2). We commit to each encrypted record under
-    // its true AEAD seq — the SAME numbering the Node capturer uses — so the prover's response record
-    // (seq 1) is in the set. The relay stays key-blind (it reads only the record framing).
-    const encrypted: Buffer[] = [];
-    let sawCcs = false;
-    for (const rec of allRecords) {
-      if (rec[0] === 0x14) {
-        sawCcs = true;
-        continue;
-      }
-      if (sawCcs) encrypted.push(rec);
-    }
-    const committed = encrypted.slice(0, MAX_RECORDS);
-    if (encrypted.length > MAX_RECORDS) {
-      console.warn(
-        `[relay] ${encrypted.length} encrypted s2c records exceeds circuit MAX_RECORDS=${MAX_RECORDS}; ` +
-          `committing to the first ${MAX_RECORDS} (the prover's response record must be among them)`,
-      );
-    }
-    record_commitments = committed.map((rec, seq) => recordCommitmentTls12Gcm(rec, seq));
-  } else {
-    if (allRecords.length > MAX_RECORDS) {
-      console.warn(
-        `[relay] ${allRecords.length} s2c records exceeds circuit MAX_RECORDS=${MAX_RECORDS}; ` +
-          `committing to the first ${MAX_RECORDS} (the prover's response record must be among them)`,
-      );
-    }
-    record_commitments = allRecords.slice(0, MAX_RECORDS).map(recordCommitment);
+  if (RECORD_FORMAT !== "tls12-gcm") {
+    throw new Error(`unsupported RELAY_RECORD_FORMAT=${RECORD_FORMAT} (only tls12-gcm is supported)`);
   }
+  // TLS 1.2 / AES-GCM: the s2c AEAD sequence number resets to 0 at the FIRST record after the
+  // server ChangeCipherSpec (type 0x14) and increments for EVERY encrypted record thereafter,
+  // REGARDLESS of content type (the encrypted Finished is type 0x16 seq 0; the HTTP response is
+  // type 0x17 seq 1; a trailing alert is type 0x15 seq 2). We commit to each encrypted record under
+  // its true AEAD seq — the SAME numbering the Node capturer uses — so the prover's response record
+  // (seq 1) is in the set. The relay stays key-blind (it reads only the record framing).
+  const encrypted: Buffer[] = [];
+  let sawCcs = false;
+  for (const rec of allRecords) {
+    if (rec[0] === 0x14) {
+      sawCcs = true;
+      continue;
+    }
+    if (sawCcs) encrypted.push(rec);
+  }
+  const committed = encrypted.slice(0, MAX_RECORDS);
+  if (encrypted.length > MAX_RECORDS) {
+    console.warn(
+      `[relay] ${encrypted.length} encrypted s2c records exceeds circuit MAX_RECORDS=${MAX_RECORDS}; ` +
+        `committing to the first ${MAX_RECORDS} (the prover's response record must be among them)`,
+    );
+  }
+  const record_commitments = await Promise.all(
+    committed.map((rec, seq) => recordCommitmentTls12Gcm(rec, seq)),
+  );
   return signCommitment({
     host,
     target: st.target,
@@ -134,14 +129,20 @@ function buildCommitment(st: ConnState): SignedCommitment {
   });
 }
 
-function main(): void {
+async function main(): Promise<void> {
+  // Compute the relay pubkey (warms the v5 bb.js wasm) BEFORE we start listening, then log "listening"
+  // only once the WS server is actually bound — so a client waiting on the "listening" line never races
+  // ahead of the bind.
+  const notaryPub = await publicKeyHex();
   const wss = new WebSocketServer({ host: LISTEN_HOST, port: LISTEN_PORT });
 
-  console.log(
-    `[relay] listening ws://${LISTEN_HOST}:${LISTEN_PORT}  default-target=${DEFAULT_TARGET}`,
-  );
-  console.log(`[relay] notary key: ${KEY_ALGORITHM} pub=${publicKeyHex()} (DEV placeholder)`);
-  console.log(`[relay] record-commitment format: ${RECORD_FORMAT}`);
+  wss.on("listening", () => {
+    console.log(
+      `[relay] listening ws://${LISTEN_HOST}:${LISTEN_PORT}  default-target=${DEFAULT_TARGET}`,
+    );
+    console.log(`[relay] notary key: ${KEY_ALGORITHM} pub=${notaryPub} (DEV placeholder)`);
+    console.log(`[relay] record-commitment format: ${RECORD_FORMAT}`);
+  });
 
   wss.on("connection", (ws: WebSocket) => {
     let tcp: Socket | null = null;
@@ -149,11 +150,11 @@ function main(): void {
 
     // Emit the signed commitment exactly once (on first close of either side).
     let committed = false;
-    const finalize = (): void => {
+    const finalize = async (): Promise<void> => {
       if (committed || !st) return;
       committed = true;
       st.closed = true;
-      const signed = buildCommitment(st);
+      const signed = await buildCommitment(st);
       console.log(
         `[relay] commitment target=${signed.commitment.target} host=${signed.commitment.host} ` +
           `n_records=${signed.commitment.n_records} (c2s=${st.bytesC2s}B s2c=${st.bytesS2c}B) ` +
@@ -224,12 +225,18 @@ function main(): void {
         tcp.on("error", (e: Error) => {
           console.error(`[relay] tcp error: ${e.message}`);
           sendJson(ws, { type: "error", message: `tcp: ${e.message}` });
-          finalize();
-          if (ws.readyState === WebSocket.OPEN) ws.close();
+          void finalize()
+            .catch((err) => console.error(`[relay] finalize error: ${(err as Error).message}`))
+            .finally(() => {
+              if (ws.readyState === WebSocket.OPEN) ws.close();
+            });
         });
         tcp.on("close", () => {
-          finalize();
-          if (ws.readyState === WebSocket.OPEN) ws.close();
+          void finalize()
+            .catch((e) => console.error(`[relay] finalize error: ${(e as Error).message}`))
+            .finally(() => {
+              if (ws.readyState === WebSocket.OPEN) ws.close();
+            });
         });
         return;
       }
@@ -243,9 +250,14 @@ function main(): void {
         try {
           const frame = JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : String(data));
           if (frame.type === "close") {
-            finalize();
-            if (tcp && !tcp.destroyed) tcp.destroy();
-            ws.close();
+            // Finalize (sign + send the commitment frame) BEFORE closing the WS, else the frame is
+            // dropped on the closing socket. finalize is async (Poseidon2 + Schnorr).
+            void finalize()
+              .catch((e) => console.error(`[relay] finalize error: ${(e as Error).message}`))
+              .finally(() => {
+                if (tcp && !tcp.destroyed) tcp.destroy();
+                ws.close();
+              });
           }
         } catch {
           /* ignore malformed control frame */
@@ -282,12 +294,12 @@ function main(): void {
     });
 
     ws.on("close", () => {
-      finalize();
+      void finalize().catch((e) => console.error(`[relay] finalize error: ${(e as Error).message}`));
       if (tcp && !tcp.destroyed) tcp.destroy();
     });
     ws.on("error", (e: Error) => {
       console.error(`[relay] ws error: ${e.message}`);
-      finalize();
+      void finalize().catch((e) => console.error(`[relay] finalize error: ${(e as Error).message}`));
       if (tcp && !tcp.destroyed) tcp.destroy();
     });
   });
@@ -297,4 +309,7 @@ function main(): void {
   });
 }
 
-main();
+main().catch((e) => {
+  console.error(`[relay] fatal: ${(e as Error).message}`);
+  process.exit(1);
+});

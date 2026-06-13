@@ -1,0 +1,2 @@
+[workspace]
+members = ["lib", "bin_tier_100"]

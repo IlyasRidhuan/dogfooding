@@ -43,12 +43,18 @@ pub global MAX_BLOCKS: u32 = 158;
 // exact same keystream as a full decrypt would for that block. Full-record authentication is unaffected
 // (full-width GHASH in gcm_tag.nr + full-width SHA256-of-ciphertext in record_layer_tls12.nr).
 //
-// Window 1 ends below block 48; window 2 spans [84, 98). All three must be <= MAX_BLOCKS, and
+// Window 1 ends below block 44; window 2 spans [86, 94). All three must be <= MAX_BLOCKS, and
 // W1 <= W2_START (the windows must not overlap and window 1 comes first). Total decrypted blocks
-// = W1 + (W2_END - W2_START); keep this <= ~66 to stay under 2^20.
-pub global W1: u32 = 48; // window 1: blocks [0, 48) = bytes [0, 768)
-pub global W2_START: u32 = 84; // window 2 start: block 84 = byte 1344
-pub global W2_END: u32 = 98; // window 2 end (exclusive): block 98 = byte 1568
+// = W1 + (W2_END - W2_START) = 44 + 8 = 52; keep this <= ~66 to stay under 2^20.
+//
+// W1 ROBUSTNESS (Phase-1 W1 fix): bumped 43 -> 44 so the limit field's full worst-case forward read
+// (limit_offset @657 + the 40-byte key+ws+digits span = 697 < 704 = 44*16) provably lands inside the
+// decrypted window with a block of slack. lib.nr asserts `limit_offset + LIMIT_READ_SPAN <= W1_BYTES`
+// (not merely `limit_offset < W1_BYTES`) so a hint near the window edge fails LOUDLY rather than
+// reading undecrypted (zeroed) tail bytes as the value.
+pub global W1: u32 = 44; // window 1: blocks [0, 44) = bytes [0, 704) -- covers limit @657 + value
+pub global W2_START: u32 = 86; // window 2 start: block 86 = byte 1376 (name @1392 lands inside)
+pub global W2_END: u32 = 94; // window 2 end (exclusive): block 94 = byte 1504 (name+span 1498 fits)
 
 // Byte boundaries (used by lib.nr's in-window offset assertions).
 pub global W1_BYTES: u32 = W1 * 16; // 768  -- body_start & limit_offset must be < this

@@ -1,0 +1,2 @@
+[workspace]
+members = ["aes_n", "ghash_n", "sha_n", "ecdsa_n", "empty", "sha_small", "ks_n", "ghash67", "ghash_n4", "sha_std", "ks_opt"]

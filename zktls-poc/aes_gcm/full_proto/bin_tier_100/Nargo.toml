@@ -1,0 +1,7 @@
+[package]
+name = "zktls_credit_attestation_100"
+type = "bin"
+authors = ["UNRUGD zkTLS - AES-128-GCM/TLS1.2 ciphertext attestation tier MIN_CREDIT_LIMIT=100"]
+
+[dependencies]
+zktls_credit_attestation_lib = { path = "../lib" }

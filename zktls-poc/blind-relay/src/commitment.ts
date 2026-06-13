@@ -1,39 +1,38 @@
-// The relay's signed commitment (relay-attested SNI).
+// The relay's signed commitment (relay-attested SNI) — Schnorr-Grumpkin-Poseidon2.
 //
-// The relay is KEY-BLIND: every byte it sees is ChaCha20-Poly1305 ciphertext /
-// TLS records. It never sees keys or plaintext. For each server->client (s2c)
-// TLS record it forwards, it computes a per-record commitment with the SAME
-// formula the circuit uses for the record it decrypts:
+// The relay is KEY-BLIND: every byte it sees is AES-128-GCM / TLS ciphertext. It never sees keys or
+// plaintext. For each server->client (s2c) TLS record it forwards, it computes a per-record commitment
+// FIELD with the SAME formula the circuit uses (msg_spec.ts == msg_spec.nr):
 //
-//   rec_commit = SHA256( header[5] || tag[16] || SHA256(ciphertext) )
+//   rec_commit = Poseidon2([pack_be(aad13), pack_be(nonce8), pack_be(tag16), poseidon2_bytes(ct)])
 //
-// where the TLS record = header[5] (opaque_type ‖ legacy_version ‖ 2-byte
-// length) followed by `fragment[length]`; ciphertext = fragment minus its
-// trailing 16-byte Poly1305 tag. The relay can't tell handshake records from
-// app-data (no keys) — that's fine, it commits to ALL s2c records.
+// where, on the wire, a TLS 1.2 app-data fragment is `explicit_nonce(8) ‖ ciphertext ‖ tag(16)` and
+//   aad = seq(8, big-endian) ‖ type(1) ‖ version(2) ‖ ciphertext_len(2, big-endian)   (RFC 5288).
 //
-// It signs SHA256( host[MAX_HOST_LEN] ‖ record_commitments[MAX_RECORDS*32] ‖
-// le64(time) ) — a FIXED-LAYOUT preimage (host zero-padded, unused record slots
-// zero) so the in-circuit SHA-256 has constant length — with the secp256k1 relay
-// key. The circuit verifies that signature, asserts `host` is the pinned Plaid
-// host (relay-attested SNI), and asserts the record it decrypted is a member of
+// It signs the message FIELD msg_spec.bindingMessage(host, record_commitments, time) with the
+// Schnorr-Grumpkin-Poseidon2 relay key. The circuit verifies that signature, asserts `host` is the
+// pinned Plaid host (relay-attested SNI), and asserts the record it decrypted is a member of
 // `record_commitments[0..n_records]`.
 
-import { createHash } from "node:crypto";
+import { signMessage, publicKeyHex, KEY_ALGORITHM } from "./relay-key.ts";
+import {
+  recordCommitment as recordCommitmentField,
+  bindingMessage,
+  EMPTY_RECORD_COMMITMENT,
+  MAX_HOST_LEN,
+  MAX_RECORDS,
+} from "./msg_spec.ts";
 
-import { signPrehash, publicKeyHex, KEY_ALGORITHM } from "./relay-key.ts";
-
-// MUST match the circuit globals in ../../aes_gcm/zktls_credit_attestation/lib/src/lib.nr.
-export const MAX_HOST_LEN = 64;
-export const MAX_RECORDS = 8;
 const TAG_LEN = 16;
+const EXPLICIT_NONCE_LEN = 8;
+export { MAX_HOST_LEN, MAX_RECORDS };
 
 export interface Commitment {
   /** Server host the relay dialed (relay-attested SNI / connect target). */
   host: string;
   /** The host:port the relay actually dialed (its TCP connect target). */
   target: string;
-  /** Per-s2c-record commitments (hex), in stream order, length = n_records. */
+  /** Per-s2c-record commitment FIELDS (0x-hex), in stream order, length = n_records. */
   record_commitments: string[];
   /** Number of s2c records committed (== record_commitments.length). */
   n_records: number;
@@ -44,18 +43,20 @@ export interface Commitment {
 export interface SignedCommitment {
   type: "commitment";
   commitment: Commitment;
-  /** Algorithm of `signature` / `relay_pubkey` (always "secp256k1"). */
+  /** Algorithm (always "schnorr-grumpkin-poseidon2"). */
   alg: string;
-  /** Relay (notary) public key, raw X‖Y hex — the value the circuit pins. */
+  /** Relay (notary) Grumpkin public key, "0x<x>:0x<y>" — the value the circuit pins. */
   relay_pubkey: string;
-  /** secp256k1 signature (raw r‖s, 64 bytes, low-s) over `binding_hash` (hex). */
-  signature: string;
+  /** Schnorr signature (s, e) over `bindingMessage`, as the circuit's 128-bit limbs (0x-hex). */
+  signature: { s_lo: string; s_hi: string; e_lo: string; e_hi: string };
+  /** The signed message Field (0x-hex), for debugging / the merge cross-check. */
+  message: string;
 }
 
 /**
- * Streaming TLS-record splitter for one direction (s2c). Feed it raw bytes as
- * they arrive; it emits complete TLS records. A record is header[5] (the last 2
- * bytes are the big-endian fragment length) followed by `length` fragment bytes.
+ * Streaming TLS-record splitter for one direction (s2c). Feed it raw bytes as they arrive; it emits
+ * complete TLS records. A record is header[5] (the last 2 bytes are the big-endian fragment length)
+ * followed by `length` fragment bytes.
  */
 export class RecordSplitter {
   private buf: Buffer = Buffer.alloc(0);
@@ -63,7 +64,6 @@ export class RecordSplitter {
 
   push(chunk: Buffer): void {
     this.buf = this.buf.length === 0 ? chunk : Buffer.concat([this.buf, chunk]);
-    // Extract as many complete records as are buffered.
     for (;;) {
       if (this.buf.length < 5) break;
       const fragLen = (this.buf[3] << 8) | this.buf[4];
@@ -80,40 +80,22 @@ export class RecordSplitter {
   }
 }
 
-/** Per-record commitment SHA256( header[5] ‖ tag[16] ‖ SHA256(ciphertext) ).
- *  This is the TLS 1.3 / ChaCha20-Poly1305 shape (the `ciphertext_attestation` ChaCha circuit). */
-export function recordCommitment(record: Buffer): string {
-  const header = record.subarray(0, 5);
-  const fragment = record.subarray(5);
-  // ciphertext = fragment minus the trailing 16-byte Poly1305 tag.
-  const ct = fragment.subarray(0, Math.max(0, fragment.length - TAG_LEN));
-  const tag = fragment.subarray(Math.max(0, fragment.length - TAG_LEN));
-  const ctDigest = createHash("sha256").update(ct).digest();
-  return createHash("sha256")
-    .update(header)
-    .update(tag)
-    .update(ctDigest)
-    .digest("hex");
-}
-
-const EXPLICIT_NONCE_LEN = 8;
+const hexF = (v: bigint): string => "0x" + v.toString(16).padStart(64, "0");
 
 /**
- * TLS 1.2 / AES-128-GCM per-record commitment (the `zktls_credit_attestation` circuit's
- * `record_layer_tls12::commitment`):
- *   SHA256( aad(13) ‖ explicit_nonce(8) ‖ tag(16) ‖ SHA256(ciphertext) )
- * where, on the wire, an application-data fragment is `explicit_nonce(8) ‖ ciphertext ‖ tag(16)` and
- *   aad = seq(8, big-endian) ‖ type(1) ‖ version(2) ‖ ciphertext_len(2, big-endian)   (RFC 5288).
- * The relay is still KEY-BLIND: every field here is read straight off the cleartext record framing
- * (the seq is the index of this app-data record in the s2c direction). `seq` is the per-direction
- * AEAD sequence number the capturer assigns to this record.
+ * TLS 1.2 / AES-128-GCM per-record commitment FIELD (the circuit's `record_layer_tls12::commitment`).
+ * The relay is KEY-BLIND: every field is read straight off the cleartext record framing (the seq is
+ * the AEAD sequence number the capturer assigns to this record).
  */
-export function recordCommitmentTls12Gcm(record: Buffer, seq: number): string {
+export async function recordCommitmentTls12Gcm(record: Buffer, seq: number): Promise<string> {
   const type = record[0];
   const version = record.subarray(1, 3);
   const fragment = record.subarray(5);
   const explicitNonce = fragment.subarray(0, EXPLICIT_NONCE_LEN);
-  const ct = fragment.subarray(EXPLICIT_NONCE_LEN, Math.max(EXPLICIT_NONCE_LEN, fragment.length - TAG_LEN));
+  const ct = fragment.subarray(
+    EXPLICIT_NONCE_LEN,
+    Math.max(EXPLICIT_NONCE_LEN, fragment.length - TAG_LEN),
+  );
   const tag = fragment.subarray(Math.max(EXPLICIT_NONCE_LEN, fragment.length - TAG_LEN));
 
   const aad = Buffer.alloc(13);
@@ -122,46 +104,38 @@ export function recordCommitmentTls12Gcm(record: Buffer, seq: number): string {
   version.copy(aad, 9, 0, 2);
   aad.writeUInt16BE(ct.length, 11);
 
-  const ctDigest = createHash("sha256").update(ct).digest();
-  return createHash("sha256")
-    .update(aad)
-    .update(explicitNonce)
-    .update(tag)
-    .update(ctDigest)
-    .digest("hex");
+  const f = await recordCommitmentField(aad, Buffer.from(explicitNonce), Buffer.from(tag), Buffer.from(ct));
+  return hexF(f);
 }
 
-/**
- * Build the FIXED-LAYOUT signing preimage the circuit reconstructs:
- *   host[MAX_HOST_LEN] ‖ record_commitments[MAX_RECORDS*32] ‖ le64(time)
- * host is UTF-8, zero-padded; unused record slots are zero.
- */
-export function serializeForSigning(c: Commitment): Buffer {
-  const hostBuf = Buffer.alloc(MAX_HOST_LEN);
-  Buffer.from(c.host, "utf8").copy(hostBuf, 0, 0, MAX_HOST_LEN);
-
-  const recBuf = Buffer.alloc(MAX_RECORDS * 32);
-  for (let i = 0; i < c.record_commitments.length && i < MAX_RECORDS; i++) {
-    Buffer.from(c.record_commitments[i], "hex").copy(recBuf, i * 32, 0, 32);
-  }
-
-  const timeBuf = Buffer.alloc(8);
-  timeBuf.writeBigUInt64LE(BigInt(c.time));
-
-  return Buffer.concat([hostBuf, recBuf, timeBuf]);
+/** The per-record commitment FIELDS, zero-padded to MAX_RECORDS with the empty-slot field, in order. */
+function paddedCommitmentFields(c: Commitment): bigint[] {
+  const recs: bigint[] = c.record_commitments.slice(0, MAX_RECORDS).map((h) => BigInt(h));
+  while (recs.length < MAX_RECORDS) recs.push(EMPTY_RECORD_COMMITMENT);
+  return recs;
 }
 
-export function bindingHash(c: Commitment): Buffer {
-  return createHash("sha256").update(serializeForSigning(c)).digest();
+/** Host as the fixed MAX_HOST_LEN-byte zero-padded buffer the circuit reconstructs. */
+function hostBuffer(host: string): Buffer {
+  const b = Buffer.alloc(MAX_HOST_LEN);
+  Buffer.from(host, "utf8").copy(b, 0, 0, MAX_HOST_LEN);
+  return b;
 }
 
-export function signCommitment(c: Commitment): SignedCommitment {
-  const hash = bindingHash(c);
+/** The signed message Field for a commitment (msg_spec.bindingMessage). */
+export async function bindingMessageFor(c: Commitment): Promise<bigint> {
+  return bindingMessage(hostBuffer(c.host), paddedCommitmentFields(c), c.time);
+}
+
+export async function signCommitment(c: Commitment): Promise<SignedCommitment> {
+  const message = await bindingMessageFor(c);
+  const { sLo, sHi, eLo, eHi } = await signMessage(message);
   return {
     type: "commitment",
     commitment: c,
     alg: KEY_ALGORITHM,
-    relay_pubkey: publicKeyHex(),
-    signature: signPrehash(hash).toString("hex"),
+    relay_pubkey: await publicKeyHex(),
+    signature: { s_lo: hexF(sLo), s_hi: hexF(sHi), e_lo: hexF(eLo), e_hi: hexF(eHi) },
+    message: hexF(message),
   };
 }

@@ -28,6 +28,9 @@ import { Duplex } from "node:stream";
 import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import { createHash, createHmac, createDecipheriv } from "node:crypto";
 
+import { poseidon2Hash, poseidon2HashBytes } from "@aztec/foundation/crypto/poseidon";
+import { Fr } from "@aztec/foundation/curves/bn254";
+
 // ---- circuit globals (must match zktls_credit_attestation/lib/src/lib.nr + attestation.nr) ----
 // 2528 bytes (158 AES blocks). A real /identity/get response is ~2510B, enough for the single-account
 // case.
@@ -45,10 +48,14 @@ export interface AesGcmWitness {
   limit_offset: number;
   name_offset: number;
   att: {
-    signature: number[]; // relay secp256k1 signature[64]
+    // Schnorr-Grumpkin-Poseidon2 signature (s, e) over the message Field, as 128-bit (lo, hi) limbs.
+    sig_s_lo: string;
+    sig_s_hi: string;
+    sig_e_lo: string;
+    sig_e_hi: string;
     host: number[]; // relay-attested host, zero-padded to MAX_HOST_LEN
     host_len: number;
-    record_commitments: number[][]; // [[u8;32]; MAX_RECORDS]
+    record_commitments: string[]; // [Field; MAX_RECORDS] per-record Poseidon2 commitment Fields (0x-hex)
     n_records: number;
     time: string;
   };
@@ -89,13 +96,14 @@ export interface RelayCommitment {
   commitment: {
     host: string;
     target: string;
-    record_commitments: string[]; // hex32 each
+    record_commitments: string[]; // per-record Poseidon2 commitment Fields (0x-hex)
     n_records: number;
     time: number;
   };
   alg: string;
-  relay_pubkey: string;
-  signature: string; // raw r||s hex (64 bytes)
+  relay_pubkey: string; // Grumpkin pubkey "0x<x>:0x<y>"
+  signature: { s_lo: string; s_hi: string; e_lo: string; e_hi: string }; // Schnorr (s,e) limbs
+  message: string; // the signed message Field (0x-hex), for the merge cross-check
 }
 
 export interface CaptureOptions {
@@ -208,16 +216,23 @@ function buildAad(seq: bigint, contentType: number, version: Buffer, ctLen: numb
   return aad;
 }
 
-/** Per-record circuit-shape commitment (record_layer_tls12.nr::commitment):
- *   SHA256( aad(13) || explicit_nonce(8) || tag(16) || SHA256(ciphertext) ). */
-function recordCommitment(aad: Buffer, explicitNonce: Buffer, ct: Buffer, tag: Buffer): Buffer {
-  const ctDigest = createHash("sha256").update(ct).digest();
-  return createHash("sha256")
-    .update(aad)
-    .update(explicitNonce)
-    .update(tag)
-    .update(ctDigest)
-    .digest();
+// --- Shared message-spec commitment (Poseidon2 Field), mirroring msg_spec.nr / msg_spec.ts. ---------
+// Poseidon2 is version-stable across @aztec/foundation 4.3.0 and the v5 bb the relay signs with
+// (verified: identical Field for the same preimage), so the capturer recomputes the commitment with
+// foundation here purely to cross-check membership against the relay's signed set (it never signs).
+function packBe(bytes: Buffer): Fr {
+  if (bytes.length > 31) throw new Error("packBe: > 31 bytes");
+  let acc = 0n;
+  for (const b of bytes) acc = acc * 256n + BigInt(b);
+  return new Fr(acc);
+}
+
+/** Per-record commitment FIELD (record_layer_tls12.nr::commitment / msg_spec.record_commitment):
+ *   Poseidon2([pack_be(aad13), pack_be(nonce8), pack_be(tag16), poseidon2_bytes(ct)]). */
+async function recordCommitment(aad: Buffer, explicitNonce: Buffer, ct: Buffer, tag: Buffer): Promise<string> {
+  const ctDigest = await poseidon2HashBytes(ct);
+  const f = await poseidon2Hash([packBe(aad), packBe(explicitNonce), packBe(tag), ctDigest]);
+  return f.toString(); // 0x-hex
 }
 
 function gcmDecrypt(
@@ -235,13 +250,6 @@ function gcmDecrypt(
   return Buffer.concat([decipher.update(ct), decipher.final()]); // .final() throws on tag mismatch
 }
 
-const hexToBytes = (hex: string): number[] => {
-  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
-  const out: number[] = [];
-  for (let i = 0; i < clean.length; i += 2) out.push(parseInt(clean.slice(i, i + 2), 16));
-  return out;
-};
-
 /** Build the circuit's `att` field from the relay's signed commitment (the VALIDATED merge). */
 function relayCommitmentToAtt(rc: RelayCommitment): AesGcmWitness["att"] {
   const c = rc.commitment;
@@ -249,15 +257,21 @@ function relayCommitmentToAtt(rc: RelayCommitment): AesGcmWitness["att"] {
   const host_len = hostBytes.length;
   const host = hostBytes.slice(0, MAX_HOST_LEN);
   while (host.length < MAX_HOST_LEN) host.push(0);
-  const recs: number[][] = c.record_commitments.slice(0, MAX_RECORDS).map((h) => {
-    const b = hexToBytes(h);
-    while (b.length < 32) b.push(0);
-    return b.slice(0, 32);
-  });
-  while (recs.length < MAX_RECORDS) recs.push(new Array(32).fill(0));
-  const signature = hexToBytes(rc.signature).slice(0, 64);
-  while (signature.length < 64) signature.push(0);
-  return { signature, host, host_len, record_commitments: recs, n_records: c.n_records, time: String(c.time) };
+  // Record commitments are Field values (0x-hex); zero-pad unused slots with Field 0 (the circuit pads
+  // identically, and the relay signs over the same padded array).
+  const record_commitments = c.record_commitments.slice(0, MAX_RECORDS).map((h) => h);
+  while (record_commitments.length < MAX_RECORDS) record_commitments.push("0x0");
+  return {
+    sig_s_lo: rc.signature.s_lo,
+    sig_s_hi: rc.signature.s_hi,
+    sig_e_lo: rc.signature.e_lo,
+    sig_e_hi: rc.signature.e_hi,
+    host,
+    host_len,
+    record_commitments,
+    n_records: c.n_records,
+    time: String(c.time),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -512,17 +526,19 @@ export async function captureTls12(opts: CaptureOptions): Promise<CaptureResult>
     relayAlg: relayCommitment.alg,
   };
 
-  // Cross-check: the circuit-shape commitment for the record we decrypted MUST be one of the relay's
+  // Cross-check: the Poseidon2 commitment FIELD for the record we decrypted MUST be one of the relay's
   // signed record_commitments (the circuit asserts membership). This validates the merge — if the
   // relay computed commitments in a different shape, this throws here rather than at proof time.
-  const ourCommitment = recordCommitment(found.aad, found.explicitNonce, found.ct, found.tag).toString("hex");
-  const relayHasIt = relayCommitment.commitment.record_commitments.some((h) => h === ourCommitment);
+  // Compare as field integers (relay vs capturer hex formatting may differ in zero-padding).
+  const ourCommitment = await recordCommitment(found.aad, found.explicitNonce, found.ct, found.tag);
+  const ourBig = BigInt(ourCommitment);
+  const relayHasIt = relayCommitment.commitment.record_commitments.some((h) => BigInt(h) === ourBig);
   if (!relayHasIt) {
     throw new Error(
-      "merge check failed: the decrypted record's circuit-shape commitment is NOT in the relay's " +
-        "signed set — the relay must emit TLS1.2-GCM-shape commitments (RELAY_RECORD_FORMAT=tls12-gcm). " +
-        `ours=${ourCommitment.slice(0, 16)}… relay=[${relayCommitment.commitment.record_commitments
-          .map((h) => h.slice(0, 16))
+      "merge check failed: the decrypted record's Poseidon2 commitment Field is NOT in the relay's " +
+        "signed set — the relay must emit tls12-gcm Poseidon2 commitments (RELAY_RECORD_FORMAT=tls12-gcm). " +
+        `ours=${ourCommitment.slice(0, 18)}… relay=[${relayCommitment.commitment.record_commitments
+          .map((h) => h.slice(0, 18))
           .join(", ")}]`,
     );
   }
