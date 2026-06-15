@@ -8,6 +8,7 @@
 
 import type { LendingContract } from '@/aztec/artifacts/Lending';
 import type { AztecAddress } from '@aztec/aztec.js/addresses';
+import { Fr } from '@aztec/aztec.js/fields';
 import type { LoanStatus } from '@/tokens';
 import type { Loan } from './types';
 import { computeSchedule } from './loanSchedule';
@@ -15,6 +16,15 @@ import { getLoanLabel } from './loanLabels';
 
 // 30-day "month", matching the app's cadence math (L3 SECS_PER_CADENCE.Monthly).
 const MONTH_SECS = 2_592_000;
+
+// Public loan-status codes — mirrors the contract globals (lending_contract: GOOD_STANDING..DEFAULT).
+export const LoanStatusCode = {
+  GOOD_STANDING: 0,
+  CLOSED: 1,
+  LATE: 2,
+  CURED: 3,
+  DEFAULT: 4,
+} as const;
 
 // A LoanNote decoded from the contract (raw on-chain values).
 export interface RawLoan {
@@ -114,9 +124,40 @@ export function toLoan(r: RawLoan): Loan {
   };
 }
 
-// The borrower's active loans, mapped for the dashboard.
+// Read a loan's public status code (LoanStatusCode) from the `get_loan_status` getter. LATE/CURED/
+// DEFAULT live only in the public map, not the private note.
+export async function fetchLoanStatus(lending: LendingContract, owner: AztecAddress, loanIdHex: string): Promise<number> {
+  const sim = await lending.methods.get_loan_status(Fr.fromString(loanIdHex)).simulate({ from: owner });
+  const result = (sim as { result?: unknown }).result ?? sim;
+  return Number(toBig((result as Record<string, unknown>).loan_status));
+}
+
+// The borrower's active loans, mapped for the dashboard. Overlays the public status so the dashboard
+// reflects the real lifecycle (CURED renders as on-track; best-effort on a read error).
 export async function fetchActiveLoans(lending: LendingContract, owner: AztecAddress): Promise<Loan[]> {
-  return (await fetchLoanNotes(lending, owner)).map(toLoan);
+  const raws = await fetchLoanNotes(lending, owner);
+  return Promise.all(
+    raws.map(async (r) => {
+      const loan = toLoan(r);
+      const code = await fetchLoanStatus(lending, owner, r.loanIdHex).catch(() => null);
+      if (code !== null && loan.status !== 'paid') {
+        loan.status =
+          code === LoanStatusCode.DEFAULT ? 'default' : code === LoanStatusCode.LATE ? 'late' : 'on-track';
+      }
+      return loan;
+    }),
+  );
+}
+
+// Keeper / dev triggers for the default flow. `mark_loan_late` flips an overdue loan
+// GOOD_STANDING -> LATE; `mark_default` flips LATE/GOOD_STANDING -> DEFAULT after the grace window.
+// Both are permissionless and only succeed once sandbox time has passed the loan's next_heartbeat_ts
+// (+ DEFAULT_GRACE_SECS for default) — so testing them needs the sandbox clock advanced.
+export async function markLoanLate(lending: LendingContract, loanIdHex: string, from: AztecAddress) {
+  await lending.methods.mark_loan_late(Fr.fromString(loanIdHex)).send({ from });
+}
+export async function markDefault(lending: LendingContract, loanIdHex: string, from: AztecAddress) {
+  await lending.methods.mark_default(Fr.fromString(loanIdHex)).send({ from });
 }
 
 // Set of canonical loan_id hexes — used to detect the newly-created loan after a draw-down.
@@ -194,6 +235,8 @@ export interface CompletionSummary {
   /** The final payment (absorbs rounding dust), mirroring repay. */
   lastPayment: number;
   rate: number;
+  /** Loan missed a payment but cured it in time (receipt stored CURED) — reduces the rep increase. */
+  wasCured: boolean;
 }
 
 export function completionSummary(r: RawReceipt): CompletionSummary {
@@ -213,6 +256,9 @@ export function completionSummary(r: RawReceipt): CompletionSummary {
     termMonths: Math.max(1, Math.round(Number(r.durationSecs) / MONTH_SECS)),
     lastPayment: last,
     rate: Number(r.aprInBps) / 100,
+    // The receipt carries CURED when the loan was repaid late-but-in-time (vs CLOSED for a clean
+    // payoff), which drives the reduced reputation increase on the completion screen.
+    wasCured: r.loanStatus === LoanStatusCode.CURED,
   };
 }
 
