@@ -18,6 +18,7 @@
     "noFallthroughCasesInSwitch": true,
     "paths": {
       "@/*": ["./src/*"],
+      "zkpassport-bb": ["./node_modules/@zkpassport/sdk/node_modules/@aztec/bb.js/dest/node/index.d.ts"],
       "@aztec/aztec.js/abi": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/abi.d.ts"],
       "@aztec/aztec.js/addresses": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/addresses.d.ts"],
       "@aztec/aztec.js/authorization": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/authorization.d.ts"],

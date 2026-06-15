@@ -73,7 +73,7 @@ pub contract Reputation {
         leaf_index: Field,
         sibling_path: [Field; TIER_TREE_DEPTH],
     ) {
-        // Checks (tier membership + proof + binding)
+        // Checks (tier membership + proof + subject binding).
         self.call_self.verify_attestation(
             secret_reputation_id,
             reputation_source_id,
@@ -115,7 +115,7 @@ pub contract Reputation {
         leaf_index: Field,
         sibling_path: [Field; TIER_TREE_DEPTH],
     ) {
-        // Checks (tier membership + proof + binding)
+        // Checks (tier membership + proof + subject binding).
         self.call_self.verify_attestation(
             secret_reputation_id,
             reputation_source_id,
@@ -208,6 +208,10 @@ pub contract Reputation {
     }
 
     // The structure of public_inputs is assumed to be [secret_reputation_id, <value>, name_commitment].
+    // public_inputs[2] (the attested name_commitment) is verified as part of the proof but NOT bound
+    // on-chain to a passport: personhood (zkPassport scan + name match against the bank-disclosed name)
+    // is enforced CLIENT-SIDE in the app before this attestation is submitted (the zkPassport proof is
+    // bb 4.2.0 and can't be re-verified by this stack's bb 5.0.0 verifier — see app/src/data/zkpassportVerify.ts).
     #[external("private")]
     #[only_self]
     fn verify_attestation(
@@ -237,9 +241,6 @@ pub contract Reputation {
         //    subject (public_inputs[0]) and this contract's secret_reputation_id are scoped per
         //    contract, so verify they derive from the same preimage rather than asserting equality.
         assert_linked(secret_reputation_id, public_inputs[0]);
-
-        // TODO: need to bind the name commitment to the value in zkpassport
-
     }
 
     /// Asserts two per-contract SCOPED ids are derived from the same underlying subject preimage.

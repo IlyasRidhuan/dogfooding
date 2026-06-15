@@ -15,6 +15,8 @@
     "@aztec/bb.js": "file:../../aztec-packages-private/barretenberg/ts",
     "@aztec/noir-contracts.js": "4.3.0",
     "@aztec/wallets": "4.3.0",
+    "@zkpassport/sdk": "^0.15.1",
+    "@zkpassport/ui": "^0.15.2",
     "cors": "^2.8.6",
     "express": "^5.2.1",
     "react": "^18.3.1",

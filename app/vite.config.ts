@@ -49,15 +49,18 @@ const serveAztecArtifactJson = (repoRoot: string): Plugin => ({
 // be cross-origin-isolated. That lets proving run IN-PAGE, multi-threaded, with no popup window.
 //
 // This plugin sets COOP+COEP on every response in `vite dev` and `vite preview`. We use COEP
-// `require-corp` (correct since there are no cross-origin embeds); `credentialless` is the fallback if
-// a future cross-origin subresource needs to load without CORP. For a static production deploy, set
-// the same headers SITE-WIDE at the CDN/server (see note at bottom of this file).
+// `credentialless` (NOT `require-corp`): the ZKPassport SDK loads cross-origin subresources (its
+// hosted circuit VKs, logo, bridge assets) that don't carry CORP, which `require-corp` would block.
+// `credentialless` still yields crossOriginIsolated (so bb.js threads run in-page) but lets
+// cross-origin no-CORP resources load WITHOUT credentials — the documented escape hatch. For a
+// static production deploy, set the same headers SITE-WIDE at the CDN/server (see note at bottom).
 const crossOriginIsolatePlugin = (): Plugin => {
   const apply = (_req: { url?: string }, res: { setHeader(k: string, v: string): void }, next: () => void) => {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
-    // COEP require-corp gates same-origin subresources unless they carry CORP; mark our own
-    // same-origin responses as such so the app's modules/assets/fonts load.
+    // credentialless (not require-corp) so ZKPassport's cross-origin resources load while still
+    // keeping crossOriginIsolated for bb.js SharedArrayBuffer threads.
+    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    // Still mark our own same-origin responses with CORP so the app's modules/assets/fonts load.
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
     next();
   };
@@ -122,6 +125,10 @@ const aztecAliases = [
   // node_modules as @aztec/noir-acvm_js / @aztec/noir-noirc_abi.
   { find: '@aztec/noir-acvm_js', replacement: path.join(AZ, 'noir/packages/acvm_js/web/acvm_js.js') },
   { find: '@aztec/noir-noirc_abi', replacement: path.join(AZ, 'noir/packages/noirc_abi/web/noirc_abi_wasm.js') },
+  // ZKPassport's own bb.js (4.2.0) — the version that MATCHES ZKPassport's proofs, used to verify
+  // them on-device (see data/zkpassportVerify.ts). Distinct from the app's v5 @aztec/bb.js; aliased
+  // so an explicit import resolves to the SDK's nested copy. Kept in optimizeDeps.exclude (its wasm).
+  { find: 'zkpassport-bb', replacement: path.resolve(__dirname, 'node_modules/@zkpassport/sdk/node_modules/@aztec/bb.js') },
 ];
 
 // https://vite.dev/config/
@@ -164,7 +171,7 @@ export default defineConfig(({ mode }) => {
       // Pre-bundling them into .vite/deps breaks that relative URL, so the wasm
       // fetch 404s and returns HTML -> "failed to match magic number". Excluding
       // them makes Vite serve them as ESM with the wasm URL intact.
-      exclude: ['@aztec/bb.js', '@aztec/noir-acvm_js', '@aztec/noir-noirc_abi'],
+      exclude: ['@aztec/bb.js', '@aztec/noir-acvm_js', '@aztec/noir-noirc_abi', 'zkpassport-bb'],
     },
     define: {
       // bb.js reads these off process.env. Leaving BB_WASM_PATH undefined makes

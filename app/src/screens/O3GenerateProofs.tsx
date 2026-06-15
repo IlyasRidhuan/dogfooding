@@ -15,6 +15,8 @@ import {
   Stepper,
   StepFooter,
 } from '@/components';
+import { ZkPassportModal } from '@/components/ZkPassportModal';
+import { namesMatch } from '@/data/zkpassport';
 import { PROOF_ROWS } from '@/data/fixtures';
 import { SOURCES } from '@/data/sources';
 import { scoreFromWeights } from '@/data/creditScore';
@@ -103,6 +105,13 @@ export function O3GenerateProofs() {
     proving.phase === 'simulating' ||
     proving.phase === 'proving' ||
     proveProgress?.phase === 'proving';
+  // zkPassport personhood (identity row): Connect → modal (scan → client-side verify, no on-chain tx).
+  const [showZk, setShowZk] = useState(false);
+  const [personhoodVerified, setPersonhoodVerified] = useState(false);
+  // The name disclosed by the verified ZKPassport proof — cross-checked against the Plaid holder name.
+  const [personhoodName, setPersonhoodName] = useState<string | null>(null);
+  // Set when the verified passport name and the Plaid name disagree — blocks the bank proof.
+  const [nameError, setNameError] = useState<string | null>(null);
   // Step 1 of the bank proof: the "what we'll prove" info modal (opened by Generate proof).
   const [infoOpen, setInfoOpen] = useState(false);
   // True while we're running the relay capture (before the info modal opens), so the button shows
@@ -153,6 +162,16 @@ export function O3GenerateProofs() {
     setCapturing(true);
     try {
       const { witness, display } = await fetchCapturedWitness(bankSessionId ?? undefined);
+      // Cross-check (zkPassport name == Plaid name): if the passport was already verified, its
+      // disclosed name MUST equal the Plaid-disclosed holder name, else block the bank proof. (This
+      // is the app-side enforcement of the personhood↔bank name bind — no on-chain contract does it.)
+      if (personhoodName && !namesMatch(personhoodName, display.name)) {
+        setNameError(
+          `bank name "${display.name ?? '—'}" doesn't match your verified passport name "${personhoodName}"`,
+        );
+        return; // finally still clears `capturing`; we skip opening the prove modal
+      }
+      setNameError(null);
       // Derive the tier from the CAPTURED limit: prove the HIGHEST tier the limit clears (e.g. a $2500
       // limit clears $100 and $1000 → prove $1000 for the better reputation score), instead of always
       // the lowest. The tier selects the circuit bin AND must equal the witness's min_credit_limit
@@ -319,7 +338,9 @@ export function O3GenerateProofs() {
   }, [pickedOptional]);
 
   // The bank row counts as "ready" only once connected (it gates on the Plaid Link below).
-  const done = rows.filter((r) => (r.key === 'bank' ? bankProof !== null : r.status === 'ready')).length;
+  const done = rows.filter((r) =>
+    r.key === 'bank' ? bankProof !== null : r.key === 'identity' ? personhoodVerified : r.status === 'ready',
+  ).length;
   return (
     <Chrome tab="UNRUGD — generate proofs" url="unrugd.xyz/apply/proofs" navActive="borrow">
       <Stepper active={2} />
@@ -368,8 +389,13 @@ export function O3GenerateProofs() {
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {rows.map((r) => {
             const isBank = r.key === 'bank';
+            const isIdentity = r.key === 'identity';
             const bankConnected = isBank && bankSessionId !== null;
-            const highlight = isBank ? bankProof !== null : r.status === 'ready';
+            const highlight = isBank
+              ? bankProof !== null
+              : isIdentity
+                ? personhoodVerified
+                : r.status === 'ready';
             const readyBadge = (
               <span
                 style={{
@@ -419,6 +445,8 @@ export function O3GenerateProofs() {
                 <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone }}>
                   {isBank ? (
                     bankProof ? 'proof ready' : bankConnected ? 'connected via Plaid' : 'connect your bank'
+                  ) : isIdentity ? (
+                    personhoodVerified ? 'personhood verified' : 'scan your passport'
                   ) : r.status === 'running' ? (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                       <span
@@ -461,6 +489,17 @@ export function O3GenerateProofs() {
                         {capturing ? 'Capturing…' : 'Generate proof'}
                       </GhostBtn>
                     )
+                  ) : isIdentity ? (
+                    personhoodVerified ? (
+                      readyBadge
+                    ) : (
+                      <GhostBtn
+                        onClick={() => setShowZk(true)}
+                        style={{ padding: '6px 12px', fontSize: 11, whiteSpace: 'nowrap' }}
+                      >
+                        Connect ZKPassport
+                      </GhostBtn>
+                    )
                   ) : (
                     <>
                       {r.status === 'ready' && readyBadge}
@@ -473,6 +512,21 @@ export function O3GenerateProofs() {
               </div>
             );
           })}
+          {nameError && (
+            <div
+              style={{
+                marginTop: 12,
+                border: `1px solid ${T.alert}`,
+                padding: '10px 14px',
+                fontFamily: F.mono,
+                fontSize: 11,
+                color: T.alert,
+                letterSpacing: '0.02em',
+              }}
+            >
+              ✕ {nameError}
+            </div>
+          )}
           <div
             style={{
               marginTop: 14,
@@ -511,6 +565,17 @@ export function O3GenerateProofs() {
         }}
       />
       <ProvingModal {...proving} onClose={onProvingClose} />
+      <ZkPassportModal
+        open={showZk}
+        onClose={() => setShowZk(false)}
+        expectedName={capturedDisplay?.name}
+        onVerified={(name) => {
+          setPersonhoodName(name);
+          setPersonhoodVerified(true);
+          setNameError(null);
+          setShowZk(false);
+        }}
+      />
       {/* In-page zktls credit proof: a spinner tracking the real witgen/proving/verifying stages. */}
       <ProveSpinner
         open={proveProgress !== null}

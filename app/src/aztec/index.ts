@@ -46,7 +46,7 @@ export interface AztecEnv {
 // whenever a contract change makes a cached address stale (new ABI, bytecode, or authorized tier root),
 // which forces clients to drop the stale cache and deploy fresh. The current deployed tier root is
 // tierTree.root, set once at deploy via set_tier_root.
-const ADDRESS_CACHE_KEY = 'unrugd.addresses.v2';
+const ADDRESS_CACHE_KEY = 'unrugd.addresses.v5';
 
 interface CachedAddresses {
   token: string;
@@ -154,11 +154,13 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   ).send({ from });
   // Reputation contract: admin deploys, then sets the authorized-tier Merkle root (tier_100 /
   // tier_1000 / tier_10000; the root commits to each tier's (source_id, vk_hash, score) leaf).
-  // tier_root is a PublicImmutable set once here via set_tier_root, so a private membership read of it
-  // imposes no tx-expiration window and the root is readable as soon as this block is mined.
-  const { contract: reputation } = await ReputationContract.deploy(wallet, admin.address).send({
-    from,
-  });
+  // tier_root is a PublicImmutable set once here via set_tier_root, so a private membership read
+  // imposes no tx-expiration window and is readable once this block mines. (zkPassport personhood is
+  // a CLIENT-SIDE gate in the app — no on-chain personhood contract; see data/zkpassportVerify.ts.)
+  const { contract: reputation } = await ReputationContract.deploy(
+    wallet,
+    admin.address,
+  ).send({ from });
   await reputation.methods.set_tier_root(Fr.fromString(tierTree.root)).send({ from });
 
   // Credit agency: admin deploys it connected to the reputation contract. The lending pool gates
