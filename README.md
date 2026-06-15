@@ -17,6 +17,7 @@ contracts/lending_pool/        Noir workspace (one contract per package)
   token_contract/              ARC-403 token (USDC asset + pool shares)
   vault_contract/              AIP-4626 vault — deposits, shares, loan accounting
   lending_contract/            credit lines, draw-down, repayment (private notes)
+contracts/reputation/          Reputation contract
 app/                           Vite + React 18 + TS frontend (aztec.js in the browser)
   src/aztec/                   bootstrap, contract artifacts, proving-flow hook
   src/screens/  src/components/  src/tokens/   UI (see app/IMPLEMENTATION_NOTES.md)
@@ -35,6 +36,10 @@ Noir package, wired via path dependencies in the workspace.
 
 ```bash
 cd contracts/lending_pool
+aztec compile --workspace          # compiles + transpiles public bytecode
+aztec codegen target -o ../../app/src/aztec/artifacts   # generate typed TS
+
+cd ../reputation
 aztec compile --workspace          # compiles + transpiles public bytecode
 aztec codegen target -o ../../app/src/aztec/artifacts   # generate typed TS
 ```
