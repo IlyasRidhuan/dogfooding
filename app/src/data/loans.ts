@@ -105,7 +105,16 @@ export function toLoan(r: RawLoan): Loan {
   const remaining = Math.max(0, principal - paidAmount);
   const settled = paymentsTotal > 0 && r.paymentsMade >= paymentsTotal;
   const nextDue = settled ? 0n : r.startTs + BigInt(r.paymentsMade + 1) * r.freqSecs;
-  const status: LoanStatus = settled ? 'paid' : r.loanStatus === 0 ? 'on-track' : 'late';
+  // The private note holds GOOD_STANDING / CURED / DEFAULT today (CURED = active again after a cure;
+  // lateness currently lives only in the public map, overlaid by fetchActiveLoans). LATE is mapped
+  // here too — dead today, but future-proofs a change that records LATE on the note.
+  const status: LoanStatus = settled
+    ? 'paid'
+    : r.loanStatus === LoanStatusCode.DEFAULT
+      ? 'default'
+      : r.loanStatus === LoanStatusCode.LATE
+        ? 'late'
+        : 'on-track';
 
   return {
     id: displayId(r.loanIdHex),
@@ -124,8 +133,9 @@ export function toLoan(r: RawLoan): Loan {
   };
 }
 
-// Read a loan's public status code (LoanStatusCode) from the `get_loan_status` getter. LATE/CURED/
-// DEFAULT live only in the public map, not the private note.
+// Read a loan's public status code (LoanStatusCode) from the `get_loan_status` getter. The public
+// map is the authoritative lifecycle status — notably LATE only lives here (an overdue-but-unpaid
+// loan's private note still reads GOOD_STANDING/CURED; the note never records LATE).
 export async function fetchLoanStatus(lending: LendingContract, owner: AztecAddress, loanIdHex: string): Promise<number> {
   const sim = await lending.methods.get_loan_status(Fr.fromString(loanIdHex)).simulate({ from: owner });
   const result = (sim as { result?: unknown }).result ?? sim;
@@ -149,8 +159,8 @@ export async function fetchActiveLoans(lending: LendingContract, owner: AztecAdd
   );
 }
 
-// Keeper / dev triggers for the default flow. `mark_loan_late` flips an overdue loan
-// GOOD_STANDING -> LATE; `mark_default` flips LATE/GOOD_STANDING -> DEFAULT after the grace window.
+// Keeper / dev triggers for the default flow. `mark_loan_late` marks an overdue loan LATE;
+// `mark_default` marks it DEFAULT after the grace window (both accept a GOOD_STANDING/LATE/CURED loan).
 // Both are permissionless and only succeed once sandbox time has passed the loan's next_heartbeat_ts
 // (+ DEFAULT_GRACE_SECS for default) — so testing them needs the sandbox clock advanced.
 export async function markLoanLate(lending: LendingContract, loanIdHex: string, from: AztecAddress) {

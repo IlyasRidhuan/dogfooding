@@ -31,6 +31,16 @@ pub contract Lending {
     global DEFAULT: u8 = 4;
     global DEFAULT_GRACE_SECS: u64 = 30 * 86_400; // overdue past the due date this long -> default-able
 
+    // TIME_SOURCE for the late/default checks (search TIME_SOURCE for usage)
+    //  - Public fns (mark_loan_late / mark_default) use `self.context.timestamp()`: the sequencer-set
+    //    timestamp of the block the tx lands in. Authoritative and NOT borrower-controlled.
+    //  - Private fns (draw_down / repay) use `self.context.get_anchor_block_header().timestamp()`:
+    //    the timestamp of the historical "anchor" block the proof is built against. This anchor is
+    //    BORROWER-OWNED: the borrower's PXE picks it from any recent (MAX_TX_LIFETIME/1 day) block
+    //    within the tx validity window, so private time checks lag real time and are borrower-favorable.
+    //  => Claude suggests: treat the public marks as authoritative; treat private recomputation as a best-effort,
+    //    borrower-trusted estimate.
+
     #[derive(Eq, Packable, Serialize, Deserialize)]
     pub struct LoanTerms {
         principal: u128,
@@ -162,6 +172,7 @@ pub contract Lending {
         let active =
             (s.loan_status == GOOD_STANDING) | (s.loan_status == LATE) | (s.loan_status == CURED);
         assert(active, "not markable");
+        // See TIME_SOURCE note - public timestamp
         assert(self.context.timestamp() > s.next_heartbeat_ts, "not overdue yet");
         s.loan_status = LATE;
         self.storage.loan_status.at(loan_id).write(s);
@@ -174,6 +185,7 @@ pub contract Lending {
         let active =
             (s.loan_status == GOOD_STANDING) | (s.loan_status == LATE) | (s.loan_status == CURED);
         assert(active, "not markable");
+        // See TIME_SOURCE note - public timestamp
         assert(
             self.context.timestamp() > s.next_heartbeat_ts + DEFAULT_GRACE_SECS,
             "not in default yet",
@@ -189,8 +201,8 @@ pub contract Lending {
         let owner = self.msg_sender();
         // TODO: Credit line limit should be derived from reputation
         let limit = 1000000000;
-        // TODO(default): use status constants
-        let initial_note = CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: 1 };
+        let initial_note =
+            CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: CREDIT_ACTIVE };
         self.storage.credit_lines.at(owner).initialize(initial_note).deliver(
             MessageDelivery.ONCHAIN_CONSTRAINED,
         );
@@ -201,10 +213,31 @@ pub contract Lending {
         // TODO: Check reputation against reputation contract
         // TODO: Authenticate owner_id
         let owner = self.msg_sender();
+        // See TIME_SOURCE note - private timestamp
+        let current_ts = self.context.get_anchor_block_header().timestamp();
         // noir tax - but it stops a double read (CHECK IF KERNEL SQUASHING SAVES US HERE)
         // need mutable reference here since the the `replace` closure cant infer
         let mut new_loan_count: u32 = 0;
         let new_loan_count_ref = &mut new_loan_count;
+
+        // MW Note: a borrower could let a loan default and not interact with the contract,
+        // never updating their credit line, so could call this fn again and take out a new loan.
+        // Ideally with shared private state, the lender could set CREDIT_DEFAULT and prevent this,
+        // but for now we check the open loans.
+        // TODO(MW): Like in repay(), I'm not asserting to allow for credit line updates. Either just
+        // revert and avoid any updates OR also update the loan notes. Currently handling in-app.
+        // TODO(MW): Allow borrowers with LATE loans to take out new ones?
+
+        let any_defaulted = &mut false;
+        // NOTE: Limited by MAX_NOTES_PER_PAGE - a defaulted loan at i > MAX_NOTES_PER_PAGE could skip below
+        let loans = self.storage.active_loans.at(owner).get_notes(NoteGetterOptions::new());
+        loans.for_each(|note| {
+            let new_status = compute_current_loan_status(note.note, current_ts);
+            // yuck yuck
+            *any_defaulted |= new_status == DEFAULT;
+            // TODO: if new_status != note.status update loan note?
+            // TODO: mark_loan_late/default?
+        });
 
         // Update credit line
         self
@@ -214,16 +247,29 @@ pub contract Lending {
             .replace(|note| {
                 assert_eq(owner_id, note.owner_id);
                 assert_eq(note.status, CREDIT_ACTIVE);
-                assert(note.limit >= loan_terms.principal + note.drawn, "Exceeds limit");
                 // yuck yuck
                 *new_loan_count_ref = note.loan_count + 1;
-                CreditLineNote {
-                    owner_id: note.owner_id,
-                    drawn: note.drawn + loan_terms.principal,
-                    limit: note.limit,
-                    loan_count: note.loan_count + 1,
-                    status: note.status,
-                }
+                // TODO(MW): rework gross if statement
+                let updated_note = if *any_defaulted {
+                    CreditLineNote {
+                        owner_id: note.owner_id,
+                        drawn: note.drawn,
+                        limit: note.limit,
+                        loan_count: note.loan_count,
+                        status: CREDIT_DEFAULT,
+                    }
+                } else {
+                    // Only assert below on non-default so the update above goes through:
+                    assert(note.limit >= loan_terms.principal + note.drawn, "Exceeds limit");
+                    CreditLineNote {
+                        owner_id: note.owner_id,
+                        drawn: note.drawn + loan_terms.principal,
+                        limit: note.limit,
+                        loan_count: note.loan_count + 1,
+                        status: note.status,
+                    }
+                };
+                updated_note
             })
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
         // Validate terms + enforce divisibility at creation time. The figures are
@@ -231,36 +277,39 @@ pub contract Lending {
         // the loan note stays within the protocol's max packed length.
         let _ = compute_schedule(loan_terms);
 
-        // Make loan note
-        let loan_id = poseidon2_hash([owner_id, new_loan_count as Field]);
-        self
-            .storage
-            .active_loans
-            .at(owner)
-            .insert(
-                LoanNote {
-                    loan_id,
-                    loan_terms,
-                    current_payment_count: 0,
-                    starting_timestamp: self.context.get_anchor_block_header().timestamp(),
-                    loan_status: GOOD_STANDING,
-                },
-            )
-            .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
-        // Call the token contract to send from the public pool balance to the private user account
-        let vault_addr = self.storage.vault_contract.read();
-        self.call(Vault::at(vault_addr).disburse_loan(owner, loan_terms.principal));
+        if !*any_defaulted {
+            // Make loan note
+            let loan_id = poseidon2_hash([owner_id, new_loan_count as Field]);
+            self
+                .storage
+                .active_loans
+                .at(owner)
+                .insert(
+                    LoanNote {
+                        loan_id,
+                        loan_terms,
+                        current_payment_count: 0,
+                        starting_timestamp: current_ts,
+                        loan_status: GOOD_STANDING,
+                    },
+                )
+                .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
+            // Call the token contract to send from the public pool balance to the private user account
+            let vault_addr = self.storage.vault_contract.read();
+            self.call(Vault::at(vault_addr).disburse_loan(owner, loan_terms.principal));
 
-        // Finally update the public loan status (LEAKY)
-        let next_heartbeat_ts =
-            self.context.get_anchor_block_header().timestamp() + loan_terms.payment_freq_in_secs;
-        self.enqueue_self.set_loan_status(loan_id, next_heartbeat_ts)
+            // Finally update the public loan status (LEAKY) (See TIME_SOURCE note - private timestamp)
+            let next_heartbeat_ts = self.context.get_anchor_block_header().timestamp()
+                + loan_terms.payment_freq_in_secs;
+            self.enqueue_self.set_loan_status(loan_id, next_heartbeat_ts)
+        }
     }
 
     #[external("private")]
     fn repay(loan_id: Field, nonce: Field) {
         // Retrieve and nullify note
         let owner = self.msg_sender();
+        // See TIME_SOURCE note - private timestamp
         let current_ts = self.context.get_anchor_block_header().timestamp();
         let options = NoteGetterOptions::new()
             .select(LoanNote::properties().loan_id, Comparator.EQ, loan_id)
@@ -271,21 +320,20 @@ pub contract Lending {
         assert(notes.len() == 1, "Loan Not Found");
 
         let note = notes.get_unchecked(0);
+        // Defaulted and state already handled:
         assert(note.loan_status != DEFAULT, "loan defaulted");
         // Recompute the schedule from the stored terms (same figures draw_down derived).
         let schedule = compute_schedule(note.loan_terms);
-        let current_due = note.starting_timestamp
-            + ((note.current_payment_count as u64) + 1) * note.loan_terms.payment_freq_in_secs;
-        // TODO(MW): Don't need to check LATE but leaving it in case we set separately in future (e.g. lender shared state)
-        let is_late = (note.loan_status == LATE) | (current_ts > current_due);
-        if is_late {
+        let current_status = compute_current_loan_status(note, current_ts);
+        if current_status == LATE {
             // TODO(MW): Ideally we update the public status once (at repayment below), but
             // update_loan_status() doesn't check if the loan became late since the last update, so would set
             // GOOD/CLOSED rather than CURED otherwise. TODO: rework pub updates
             self.enqueue_self.mark_loan_late(loan_id);
         }
-        if current_ts > current_due + DEFAULT_GRACE_SECS {
-            // Loan defaulted - We don't want to revert here since we want to update the loan note and credit line in private (right?)
+        if current_status == DEFAULT {
+            // Loan defaulted (and state yet to be handled)
+            // We don't want to revert here since we want to update the loan note and credit line in private (right?)
             // Update Loan
             // TODO(MW): Should this be in active loans? Or just removed?
             self
@@ -343,7 +391,7 @@ pub contract Lending {
                     })
                     .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
                 // Make repayment receipt
-                let receipt_status = if is_late | (note.loan_status == CURED) {
+                let receipt_status = if (current_status == LATE) | (current_status == CURED) {
                     CURED
                 } else {
                     CLOSED
@@ -377,7 +425,11 @@ pub contract Lending {
                 schedule.total_owed
                     - schedule.repayment_amount * (note.current_payment_count as u128)
             } else {
-                let loan_status = if is_late { CURED } else { note.loan_status };
+                let loan_status = if (current_status == LATE) {
+                    CURED
+                } else {
+                    current_status
+                };
                 // Make new note that has one less payment left
                 let new_note = LoanNote {
                     loan_id: note.loan_id,
@@ -389,7 +441,7 @@ pub contract Lending {
                 self.storage.active_loans.at(owner).insert(new_note).deliver(
                     MessageDelivery.ONCHAIN_CONSTRAINED,
                 );
-                let next_due = current_due + note.loan_terms.payment_freq_in_secs;
+                let next_due = compute_current_due(note) + note.loan_terms.payment_freq_in_secs;
                 self.enqueue_self.update_loan_status(loan_id, next_due, false);
                 schedule.repayment_amount
             };
@@ -440,6 +492,34 @@ pub contract Lending {
     //             + ((loan_note.current_payment_count as u64) + 1) * loan_note.loan_terms.payment_freq_in_secs;
     //     current_ts > next_due
     // }
+
+    /// Derive the current loan status from an injected current timestamp. Pure + deterministic, so
+    /// draw_down (validation) and repay (recomputation) always agree.
+    /// NOTE: should we further constrain the output of this fn?
+    #[contract_library_method]
+    fn compute_current_loan_status(loan_note: LoanNote, current_ts: u64) -> u8 {
+        let mut status = loan_note.loan_status;
+        // If the payment is not overdue, maintain the current status (should be GOOD_STANDING or CURED, unchecked).
+        // Otherwise, the loan is LATE (within grace period) or DEFAULT.
+        let current_due = compute_current_due(loan_note);
+        // TODO(MW): Think about efficiency here (prob not ideal range checking)
+        if current_ts > current_due {
+            // We either have a LATE or DEFAULT loan:
+            if current_ts > current_due + DEFAULT_GRACE_SECS {
+                status = DEFAULT;
+            } else {
+                status = LATE;
+            }
+        }
+        status
+    }
+
+    #[contract_library_method]
+    fn compute_current_due(loan_note: LoanNote) -> u64 {
+        loan_note.starting_timestamp
+            + ((loan_note.current_payment_count as u64) + 1)
+                * loan_note.loan_terms.payment_freq_in_secs
+    }
 
     /// Derive the repayment schedule from loan terms. Pure + deterministic, so
     /// draw_down (validation) and repay (recomputation) always agree.

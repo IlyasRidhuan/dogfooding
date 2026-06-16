@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Solid } from '@/components';
@@ -39,6 +39,12 @@ export function L3Confirm() {
   const { amount, termMonths, cadence } = loanDraft;
   const { accounts, lending } = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
+  // A draw_down tx can succeed yet create no loan: the contract silently skips creation when the
+  // borrower has a defaulted loan (it just flags the credit line). We detect that on dismiss by
+  // diffing the borrower's loan-id set against this pre-draw snapshot, and surface a message.
+  const beforeRef = useRef<Set<string>>(new Set());
+  const [drawBlocked, setDrawBlocked] = useState(false);
+  const [checking, setChecking] = useState(false); // confirming whether the draw created a loan
 
   const quote = useMemo(() => calcQuote(amount, termMonths, cadence), [amount, termMonths, cadence]);
 
@@ -68,9 +74,11 @@ export function L3Confirm() {
       loan_duration_in_secs: durationSecs,
       payment_freq_in_secs: freqSecs,
     });
-    // Snapshot existing loan ids so we can identify the one this draw-down creates and remember its
-    // label (labels aren't stored on-chain — see loanLabels).
-    const before = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
+    // Snapshot existing loan ids so onProvingClose can tell whether this draw actually created a loan
+    // (vs. being silently blocked) and label the new one (labels aren't on-chain — see loanLabels).
+    beforeRef.current = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
+    setDrawBlocked(false);
+    setChecking(false);
     try {
       await runProving(`Drawing $${amount.toLocaleString()}`, [
         {
@@ -80,34 +88,82 @@ export function L3Confirm() {
           send: () => call.send({ from: borrower.address }),
         },
       ]);
-      // On success, find the freshly-created loan_id and store its label. The new note can lag the
-      // PXE's note discovery briefly, so retry a few times.
-      const labelText = loanDraft.name.trim() || `$${amount.toLocaleString()} loan`;
-      for (let i = 0; i < 4; i++) {
-        const after = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
-        const created = [...after].find((id) => !before.has(id));
-        if (created) {
-          setLoanLabel(created, labelText);
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 1200));
-      }
     } catch {
       // surfaced in the modal; stay on the page
     }
   };
 
-  // After a successful draw-down, head to the loans dashboard on dismiss.
+  // On dismiss of a successful draw: a draw_down tx can succeed yet create no loan (silently blocked
+  // by a defaulted loan). Confirm a loan actually appeared (retrying for PXE note-discovery lag),
+  // showing a "Confirming…" banner meanwhile. Created -> label + dashboard; none -> blocked banner.
   const onProvingClose = () => {
     const done = proving.phase === 'done';
     closeProving();
-    if (done) nav('/loans');
+    if (!done) return;
+    const owner = accounts.borrower.address;
+    setDrawBlocked(false);
+    setChecking(true);
+    void (async () => {
+      const labelText = loanDraft.name.trim() || `$${amount.toLocaleString()} loan`;
+      for (let i = 0; i < 5; i++) {
+        const after = await activeLoanIdSet(lending, owner).catch(() => new Set<string>());
+        const created = [...after].find((id) => !beforeRef.current.has(id));
+        if (created) {
+          setLoanLabel(created, labelText);
+          nav('/loans');
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      setChecking(false);
+      setDrawBlocked(true);
+    })();
   };
 
   return (
     <Chrome tab="UNRUGD — confirm & sign" url="unrugd.xyz/borrow/confirm" navActive="borrow">
       <ProvingModal {...proving} onClose={onProvingClose} />
       <div style={{ flex: 1, padding: '34px 48px', position: 'relative' }}>
+        {checking && (
+          <div
+            style={{
+              border: `1px solid ${T.rule}`,
+              background: T.cardBg,
+              color: T.stone,
+              padding: '12px 16px',
+              marginBottom: 22,
+              fontFamily: F.text,
+              fontSize: 13,
+              lineHeight: 1.5,
+            }}
+          >
+            Confirming your draw…
+          </div>
+        )}
+        {drawBlocked && (
+          <div
+            style={{
+              border: `1px solid ${T.alert}`,
+              background: T.cardBg,
+              color: T.alert,
+              padding: '12px 16px',
+              marginBottom: 22,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 16,
+              fontFamily: F.text,
+              fontSize: 13,
+              lineHeight: 1.5,
+            }}
+          >
+            <span>
+              We couldn't open this loan — one of your existing loans has defaulted, which blocks new
+              borrowing. Review your loans to resolve it.
+            </span>
+            <GhostBtn onClick={() => nav('/loans')}>View loans</GhostBtn>
+          </div>
+        )}
         <div
           style={{
             fontFamily: F.mono,

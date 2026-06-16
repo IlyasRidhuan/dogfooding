@@ -13,7 +13,7 @@ import {
   StatusBadge,
 } from '@/components';
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
-import type { Loan } from '@/data/types';
+import type { Loan, LoanStatus } from '@/data/types';
 import {
   fetchLoanStatus,
   fetchRawLoanByDisplayId,
@@ -84,7 +84,16 @@ export function PayScreen() {
   // by paying (the contract flips LATE -> CURED on the next repayment).
   const isDefault = pub === LoanStatusCode.DEFAULT;
   const isLate = pub === LoanStatusCode.LATE;
-  const badgeStatus = isDefault ? 'default' : isLate ? 'late' : loan.status === 'late' ? 'late' : 'on-track';
+  // Badge follows the public status: only LATE shows "late"; CURED / GOOD_STANDING are back on track
+  // (a just-cured loan's next payment isn't late). Fall back to the loan's mapped status only when
+  // there's no on-chain read (fixtures / read error) — pub === null.
+  const badgeStatus: LoanStatus = isDefault
+    ? 'default'
+    : isLate
+      ? 'late'
+      : pub === null && loan.status === 'late'
+        ? 'late'
+        : 'on-track';
 
   const sendPayment = async () => {
     // A defaulted loan is past the grace period — repaying is blocked (the contract would revert).
