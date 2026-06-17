@@ -1,10 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Solid } from '@/components';
 import { useApplicationState, type Cadence } from '@/state/ApplicationState';
 import { calcQuote, Quote } from '@/data/quote';
-import { activeLoanIdSet } from '@/data/loans';
+import { activeLoanIdSet, fetchActiveLoans } from '@/data/loans';
 import { setLoanLabel } from '@/data/loanLabels';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
@@ -39,6 +39,23 @@ export function L3Confirm() {
   const { amount, termMonths, cadence } = loanDraft;
   const { accounts, lending } = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
+  // A defaulted loan blocks new borrowing (the contract silently skips the draw). Disable "Get Funds"
+  // up front when any of the borrower's loans reads as defaulted — same public-status signal PayScreen
+  // uses to grey out "Send Payment". (A past-grace loan not yet marked DEFAULT won't show here.)
+  const [hasDefault, setHasDefault] = useState(false);
+  // Notice shown on the proving overlay's completion line when a draw releases no funds (the borrower
+  // has a defaulted loan that wasn't yet marked, so the button wasn't greyed). Known up front from a
+  // simulate, so it appears exactly when proving finishes — no post-tx poll.
+  const [drawNotice, setDrawNotice] = useState<{ tone: 'info' | 'alert'; text: string } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchActiveLoans(lending, accounts.borrower.address)
+      .then((ls) => !cancelled && setHasDefault(ls.some((l) => l.status === 'default')))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts]);
 
   const quote = useMemo(() => calcQuote(amount, termMonths, cadence), [amount, termMonths, cadence]);
 
@@ -49,6 +66,7 @@ export function L3Confirm() {
   const firstDate = fmtDate(START, true);
 
   const drawDownLoan = async (quote: Quote) => {
+    if (hasDefault) return; // a defaulted loan blocks new borrowing
     const borrower = accounts.borrower;
 
     // The contract takes integers (u32/u128/u64), so every field must be a
@@ -68,6 +86,14 @@ export function L3Confirm() {
       loan_duration_in_secs: durationSecs,
       payment_freq_in_secs: freqSecs,
     });
+    // Will this draw actually release funds? draw_down returns false if it's blocked by a defaulted
+    // loan (it still marks the default + flips the credit line, but creates no loan). The return value
+    // only comes from simulate (not the tx receipt), and it's fast — so we know the outcome before the
+    // proof finishes and can show it on the overlay at the `done` stage with no extra wait.
+    const sim = await call.simulate({ from: borrower.address }).catch(() => null);
+    const drawn = sim == null || sim.result !== false; // false only when draw_down returned false (blocked)
+    setDrawNotice(drawn ? null : { tone: 'alert', text: 'No funds drawn — you have a defaulted loan.' });
+
     // Snapshot existing loan ids so we can identify the one this draw-down creates and remember its
     // label (labels aren't stored on-chain — see loanLabels).
     const before = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
@@ -77,20 +103,22 @@ export function L3Confirm() {
           label: 'Draw down loan',
           visibility: 'private', // draw_down mutates private loan + credit-line notes
           profile: () => call.profile({ ...PROFILE_OPTS, from: borrower.address }),
-          send: () => call.send({ from: borrower.address }),
+          send: () => call.send({ from: borrower.address }), // still sent when blocked: marks the default
         },
       ]);
-      // On success, find the freshly-created loan_id and store its label. The new note can lag the
-      // PXE's note discovery briefly, so retry a few times.
-      const labelText = loanDraft.name.trim() || `$${amount.toLocaleString()} loan`;
-      for (let i = 0; i < 4; i++) {
-        const after = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
-        const created = [...after].find((id) => !before.has(id));
-        if (created) {
-          setLoanLabel(created, labelText);
-          break;
+      // On a successful draw, find the freshly-created loan_id and store its label. The new note can
+      // lag the PXE's note discovery briefly, so retry a few times. (Skip when no loan was created.)
+      if (drawn) {
+        const labelText = loanDraft.name.trim() || `$${amount.toLocaleString()} loan`;
+        for (let i = 0; i < 4; i++) {
+          const after = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
+          const created = [...after].find((id) => !before.has(id));
+          if (created) {
+            setLoanLabel(created, labelText);
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 1200));
         }
-        await new Promise((r) => setTimeout(r, 1200));
       }
     } catch {
       // surfaced in the modal; stay on the page
@@ -106,7 +134,7 @@ export function L3Confirm() {
 
   return (
     <Chrome tab="UNRUGD — confirm & sign" url="unrugd.xyz/borrow/confirm" navActive="borrow">
-      <ProvingModal {...proving} onClose={onProvingClose} />
+      <ProvingModal {...proving} notice={drawNotice ?? undefined} onClose={onProvingClose} />
       <div style={{ flex: 1, padding: '34px 48px', position: 'relative' }}>
         <div
           style={{
@@ -174,8 +202,19 @@ export function L3Confirm() {
                 and will be visible to future lenders on UNRUGD.
               </span>
             </div> */}
+            {hasDefault && (
+              <div style={{ marginTop: 18, fontFamily: F.text, fontSize: 12, color: T.alert, lineHeight: 1.5 }}>
+                You have a defaulted loan, which blocks new borrowing. Resolve it before drawing again.
+              </div>
+            )}
             <div style={{ marginTop: 24, display: 'flex', gap: 10 }}>
-              <PrimaryBtn onClick={() => drawDownLoan(quote)}>Get Funds</PrimaryBtn>
+              <PrimaryBtn
+                onClick={() => drawDownLoan(quote)}
+                disabled={hasDefault}
+                style={hasDefault ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+              >
+                Get Funds
+              </PrimaryBtn>
               <GhostBtn onClick={() => nav('/borrow')}>Back</GhostBtn>
             </div>
           </div>

@@ -13,8 +13,16 @@ import {
   StatusBadge,
 } from '@/components';
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
-import type { Loan } from '@/data/types';
-import { fetchRawLoanByDisplayId, nextPayment, toLoan, type NextPayment, type RawLoan } from '@/data/loans';
+import type { Loan, LoanStatus } from '@/data/types';
+import {
+  fetchLoanStatus,
+  fetchRawLoanByDisplayId,
+  LoanStatusCode,
+  nextPayment,
+  toLoan,
+  type NextPayment,
+  type RawLoan,
+} from '@/data/loans';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 import { Fr } from '@aztec/aztec.js/fields';
@@ -44,16 +52,24 @@ export function PayScreen() {
   const { accounts, lending } = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
 
-  // The on-chain loan behind this route (null = none found -> fixture/demo mode).
+  // The on-chain loan behind this route (null = none found -> fixture/demo mode) + its public status.
   const [raw, setRaw] = useState<RawLoan | null>(null);
+  const [pub, setPub] = useState<number | null>(null); // public LoanStatusCode
   useEffect(() => {
     let cancelled = false;
-    fetchRawLoanByDisplayId(lending, accounts.borrower.address, id)
-      .then((r) => !cancelled && setRaw(r))
-      .catch((e) => {
+    (async () => {
+      const r = await fetchRawLoanByDisplayId(lending, accounts.borrower.address, id).catch((e) => {
         console.warn('[pay] failed to read loan:', (e as Error).message);
-        if (!cancelled) setRaw(null);
+        return null;
       });
+      if (cancelled) return;
+      setRaw(r);
+      if (r) {
+        // LATE/DEFAULT live only in the public map; best-effort (null on a read error).
+        const ps = await fetchLoanStatus(lending, accounts.borrower.address, r.loanIdHex).catch(() => null);
+        if (!cancelled) setPub(ps);
+      }
+    })();
     return () => {
       cancelled = true;
     };
@@ -64,7 +80,24 @@ export function PayScreen() {
   const np: NextPayment = raw ? nextPayment(raw) : FIXTURE_NEXT;
   const [dollars, cents] = fmtUsd(np.amount).split('.');
 
+  // Default flow: a defaulted loan can't be repaid (the contract rejects it); a late loan is cured
+  // by paying (the contract flips LATE -> CURED on the next repayment).
+  const isDefault = pub === LoanStatusCode.DEFAULT;
+  const isLate = pub === LoanStatusCode.LATE;
+  // Badge follows the public status: only LATE shows "late"; CURED / GOOD_STANDING are back on track
+  // (a just-cured loan's next payment isn't late). Fall back to the loan's mapped status only when
+  // there's no on-chain read (fixtures / read error) — pub === null.
+  const badgeStatus: LoanStatus = isDefault
+    ? 'default'
+    : isLate
+      ? 'late'
+      : pub === null && loan.status === 'late'
+        ? 'late'
+        : 'on-track';
+
   const sendPayment = async () => {
+    // A defaulted loan is past the grace period — repaying is blocked (the contract would revert).
+    if (isDefault) return;
     // No on-chain loan behind this route: keep the demo navigable.
     if (!raw) {
       nav(`/loans/${id}/pay/done`);
@@ -93,14 +126,23 @@ export function PayScreen() {
     }
   };
 
-  // On a successful repay, move to the receipt (or, on the final payment, the completion screen).
-  // Those screens read the resulting state from chain — see the getter TODOs in
-  // lending_contract/src/main.nr.
+  // On a successful repay, route by outcome. A past-grace loan is *defaulted* by repay rather than
+  // paid (the contract takes no payment and doesn't revert), so re-read the status: if it's now
+  // DEFAULT, go back to the dashboard (where it shows defaulted) instead of a payment receipt.
   const onProvingClose = () => {
     const done = proving.phase === 'done';
     const final = np.isFinal;
     closeProving();
-    if (done) nav(final ? `/loans/${id}/closed` : `/loans/${id}/pay/done`);
+    if (!done) return;
+    if (!raw) {
+      nav(`/loans/${id}/pay/done`);
+      return;
+    }
+    void (async () => {
+      const ps = await fetchLoanStatus(lending, accounts.borrower.address, raw.loanIdHex).catch(() => null);
+      if (ps === LoanStatusCode.DEFAULT) nav('/loans');
+      else nav(final ? `/loans/${id}/closed` : `/loans/${id}/pay/done`);
+    })();
   };
 
   return (
@@ -139,7 +181,13 @@ export function PayScreen() {
                 margin: '6px 0 0',
               }}
             >
-              {np.isFinal ? 'Final payment.' : 'Make a payment.'}
+              {isDefault
+                ? 'Loan in default.'
+                : isLate
+                  ? 'Cure your payment.'
+                  : np.isFinal
+                    ? 'Final payment.'
+                    : 'Make a payment.'}
             </h1>
           </div>
           <div
@@ -173,7 +221,7 @@ export function PayScreen() {
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <SectionOpener label={`Loan №${loan.id} · ${loan.label}`}>
-            <StatusBadge status={loan.status === 'late' ? 'late' : 'on-track'} />
+            <StatusBadge status={badgeStatus} />
           </SectionOpener>
           <div
             style={{
@@ -277,7 +325,14 @@ export function PayScreen() {
                   marginTop: 6,
                 }}
               >
-                USDC · {np.isFinal ? 'final payment · closes the loan' : `due ${loan.nextDueDate || '—'}`}
+                USDC ·{' '}
+                {isDefault
+                  ? 'loan defaulted · grace period passed'
+                  : isLate
+                    ? 'overdue · paying now cures the loan'
+                    : np.isFinal
+                      ? 'final payment · closes the loan'
+                      : `due ${loan.nextDueDate || '—'}`}
               </div>
             </div>
             <div style={{ height: 1, background: T.rule, margin: '14px 0' }} />
@@ -302,8 +357,30 @@ export function PayScreen() {
               <span style={{ color: T.stone }}>From</span>
               <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text }}>{WALLET.borrower}</span>
             </div>
+            {isDefault ? (
+              <div
+                style={{
+                  marginTop: 18,
+                  border: `1px solid ${T.alert}`,
+                  color: T.alert,
+                  padding: '10px 12px',
+                  fontFamily: F.text,
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                }}
+              >
+                This loan is in default — the grace period has passed, so it can no longer be repaid here.
+                Defaults stay on your record and lower your reputation.
+              </div>
+            ) : null}
             <div style={{ marginTop: 18, display: 'flex', gap: 8 }}>
-              <PrimaryBtn onClick={sendPayment}>{np.isFinal ? 'Pay & close loan' : 'Send Payment'}</PrimaryBtn>
+              <PrimaryBtn
+                onClick={sendPayment}
+                disabled={isDefault}
+                style={isDefault ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+              >
+                {isLate ? 'Cure payment' : np.isFinal ? 'Pay & close loan' : 'Send Payment'}
+              </PrimaryBtn>
               <GhostBtn onClick={() => nav('/loans')}>Cancel</GhostBtn>
             </div>
           </div>

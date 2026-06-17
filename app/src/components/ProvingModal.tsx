@@ -18,6 +18,9 @@ export interface ProvingModalProps {
   error?: string;
   totalMs?: number;
   onClose: () => void;
+  /** Shown in the footer at the `done` stage instead of the generic success line (e.g. a draw that
+   *  released no funds because of a defaulted loan). */
+  notice?: { tone: 'info' | 'alert'; text: string };
 }
 
 const PULSE = '@keyframes unrugd-proving-pulse { 0%,100% { opacity: 1 } 50% { opacity: 0.3 } }';
@@ -90,7 +93,7 @@ function StepRow({ step }: { step: ProvingStepView }) {
   );
 }
 
-export function ProvingModal({ open, title, phase, operations, txHashes, error, totalMs, onClose }: ProvingModalProps) {
+export function ProvingModal({ open, title, phase, operations, txHashes, error, totalMs, onClose, notice }: ProvingModalProps) {
   if (!open) return null;
 
   const footer =
@@ -227,6 +230,20 @@ export function ProvingModal({ open, title, phase, operations, txHashes, error, 
         >
           {footer}
         </div>
+
+        {phase === 'done' && notice && (
+          <div
+            style={{
+              marginTop: 8,
+              fontFamily: F.text,
+              fontSize: 12,
+              lineHeight: 1.5,
+              color: notice.tone === 'alert' ? T.alert : T.stone,
+            }}
+          >
+            {notice.text}
+          </div>
+        )}
 
         {txHashes.length > 0 && (
           <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 4 }}>

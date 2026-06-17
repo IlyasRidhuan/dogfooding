@@ -161,7 +161,7 @@ export function DashboardScreen() {
           <div style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
             {loans.map((l) => {
               const sub: string | undefined =
-                l.status === 'late' ? '4 days' : l.status === 'default' ? l.defaultedOn : undefined;
+                l.status === 'default' ? l.defaultedOn : undefined;
               return (
                 <div
                   key={l.id}

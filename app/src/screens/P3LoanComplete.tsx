@@ -52,6 +52,14 @@ export function P3LoanComplete() {
   const lastPayment = summary ? summary.lastPayment : 745.2;
   const rate = summary ? summary.rate : 7.2;
 
+  // Reputation impact (the rep-contract call is stubbed). A clean payoff earns the full increase; a
+  // cured one (a payment was late but cured in time) earns less. Base score is a fixture; the delta
+  // reflects the cured penalty.
+  const wasCured = summary?.wasCured ?? false;
+  const repDelta = wasCured ? 12 : 39;
+  const repScore = 724 + repDelta;
+  const onTime = wasCured ? `${Math.max(0, paymentsTotal - 1)} / ${paymentsTotal}` : `${paymentsTotal} / ${paymentsTotal}`;
+
   return (
     <Chrome tab="UNRUGD — loan paid off" url={`unrugd.xyz/loans/${id}/closed`} navActive="loans">
       <div
@@ -214,15 +222,21 @@ export function P3LoanComplete() {
                   color: T.text,
                 }}
               >
-                763
+                {repScore}
               </span>
-              <span style={{ fontFamily: F.mono, fontSize: 11, color: T.accent, letterSpacing: '0.04em' }}>↑ 39</span>
+              <span style={{ fontFamily: F.mono, fontSize: 11, color: T.accent, letterSpacing: '0.04em' }}>↑ {repDelta}</span>
             </div>
+            {wasCured && (
+              <div style={{ fontFamily: F.mono, fontSize: 10, color: T.alert, letterSpacing: '0.04em', marginTop: 6 }}>
+                reduced · a payment was late (cured in time)
+              </div>
+            )}
             <div style={{ height: 1, background: T.ruleSoft, margin: '12px 0' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              {/* Reputation isn't moved on-chain by `repay` yet (see the TODO in the contract's repay
-                  final branch), so these stay seeded figures. */}
-              <KV label="On-time payments" value="18 / 18" />
+              {/* The score/delta come from the (stubbed) reputation impact: a cured loan earns less
+                  than a clean payoff. The base score + the lower KVs are still seeded figures until
+                  repay calls the reputation contract (see the contract's repay final-branch TODO). */}
+              <KV label="On-time payments" value={onTime} />
               <KV label="Loans repaid" value="4" />
               <KV label="Default rate" value="0%" />
               <KV label="Best rate offered" value="6.2%" />
