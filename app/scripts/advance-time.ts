@@ -2,7 +2,7 @@
  * ~~~ CLAUDE GENERATED SCRIPT ~~~
  * This advances time to test the late/cured/default flows, and has a --mark option to update
  * public loan state once payment due dates pass. See below for usage.
- * MW Notes: The timestamp warping is irreversable, so restart the network and clear site data
+ * MW Notes: The timestamp warping is irreversible, so restart the network and clear site data
  * after use. This also assumes DEFAULT_GRACE_SECS is 30 days and will need changing if the value
  * in the lending contract changes.
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -64,6 +64,8 @@ async function main() {
   if (slots > 0) {
     const tsBefore = await eth.lastBlockTimestamp();
     console.log(`advancing ${slots} slot(s) of ${slotDuration}s (~${days}d) from L1 ts ${tsBefore} ...`);
+    // Prevents rolling back
+    await rollup.markAsProven();
     await rollup.advanceSlots(slots);
     // Produce an L2 block AT the new time. Without it the latest block — and therefore any tx's
     // anchor — stays ~MAX_TX_LIFETIME (1 day) behind the warped chain time, so the node rejects every
@@ -97,6 +99,8 @@ async function markLoans(eth: EthCheatCodes) {
     throw new Error(`no contract found at ${lendingAddr} — wrong address, or the sandbox was restarted (clear site data + redeploy).`);
   }
   await wallet.registerContract(instance, LendingContractArtifact);
+  // Allows for note discovery from the lending contract
+  await wallet.registerSender(addr, 'lending');
 
   const [, borrower, admin] = await getInitialTestAccountsData();
   for (const acct of [borrower, admin]) {
@@ -109,7 +113,12 @@ async function markLoans(eth: EthCheatCodes) {
   const lending = LendingContract.at(addr, wallet);
 
   const now = BigInt(nowSec);
-  const loans = await fetchLoanNotes(lending, borrower.address);
+  // Note discovery on a fresh sync can lag; retry until the borrower's loans show up.
+  let loans = await fetchLoanNotes(lending, borrower.address);
+  for (let i = 0; loans.length === 0 && i < 8; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    loans = await fetchLoanNotes(lending, borrower.address);
+  }
   console.log(`\nsweeping ${loans.length} active loan(s) at chain ts ${now}:`);
 
   for (const l of loans) {

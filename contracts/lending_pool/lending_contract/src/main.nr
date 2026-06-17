@@ -87,7 +87,7 @@ pub contract Lending {
         status: u8,
     }
 
-    // MW Note: added loan_id as part of completion flow for easier getters/match diagram - probably dont need both
+    // MW Note: added loan_id as part of completion flow for easier getters/match diagram - probably don't need both
     // (TODO(MW)): look into why we had owner_id here, can prove ownership via H(owner_id, stuff) -> loan_id)
     #[derive(Eq, Packable, Serialize, Deserialize)]
     #[note]
@@ -150,7 +150,7 @@ pub contract Lending {
             // MW Note: not resetting next_heartbeat_ts here since next_heartbeat_ts == 0 is used as signifier for non-existent loan.
             // TODO make sure all getters etc check status before referencing heartbeat
         } else {
-            // If the loan_status was late, we dont go back to GOOD_STANDING, instead it's just CURED
+            // If the loan_status was late, we don't go back to GOOD_STANDING, instead it's just CURED
             // MW Note: But then a CURED loan goes to GOOD_STANDING - intentional?
             if s.loan_status == LATE {
                 // TODO(MW): Change to (s.loan_status == LATE) | (s.loan_status == CURED)?
@@ -209,14 +209,14 @@ pub contract Lending {
     }
 
     #[external("private")]
-    fn draw_down(owner_id: Field, loan_terms: LoanTerms) {
+    fn draw_down(owner_id: Field, loan_terms: LoanTerms) -> bool {
         // TODO: Check reputation against reputation contract
         // TODO: Authenticate owner_id
         let owner = self.msg_sender();
         // See TIME_SOURCE note - private timestamp
         let current_ts = self.context.get_anchor_block_header().timestamp();
         // noir tax - but it stops a double read (CHECK IF KERNEL SQUASHING SAVES US HERE)
-        // need mutable reference here since the the `replace` closure cant infer
+        // need mutable reference here since the `replace` closure can't infer
         let mut new_loan_count: u32 = 0;
         let new_loan_count_ref = &mut new_loan_count;
 
@@ -225,18 +225,23 @@ pub contract Lending {
         // Ideally with shared private state, the lender could set CREDIT_DEFAULT and prevent this,
         // but for now we check the open loans.
         // TODO(MW): Like in repay(), I'm not asserting to allow for credit line updates. Either just
-        // revert and avoid any updates OR also update the loan notes. Currently handling in-app.
+        // revert and avoid any updates OR also update the loan notes.
         // TODO(MW): Allow borrowers with LATE loans to take out new ones?
 
         let any_defaulted = &mut false;
         // NOTE: Limited by MAX_NOTES_PER_PAGE - a defaulted loan at i > MAX_NOTES_PER_PAGE could skip below
         let loans = self.storage.active_loans.at(owner).get_notes(NoteGetterOptions::new());
         loans.for_each(|note| {
-            let new_status = compute_current_loan_status(note.note, current_ts);
-            // yuck yuck
-            *any_defaulted |= new_status == DEFAULT;
             // TODO: if new_status != note.status update loan note?
-            // TODO: mark_loan_late/default?
+            let new_status = compute_current_loan_status(note.note, current_ts);
+            // TODO(MW): possibly enqueuing MAX_NOTES_PER_PAGE calls here - maybe skip
+            if new_status == LATE {
+                self.enqueue_self.mark_loan_late(note.note.loan_id);
+            } else if new_status == DEFAULT {
+                // yuck yuck
+                *any_defaulted = true;
+                self.enqueue_self.mark_default(note.note.loan_id);
+            }
         });
 
         // Update credit line
@@ -303,6 +308,9 @@ pub contract Lending {
                 + loan_terms.payment_freq_in_secs;
             self.enqueue_self.set_loan_status(loan_id, next_heartbeat_ts)
         }
+
+        // TODO(MW): returning true = successful draw just for easier app err messages, can remove
+        !*any_defaulted
     }
 
     #[external("private")]
