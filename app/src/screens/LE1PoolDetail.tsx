@@ -1,11 +1,41 @@
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import { Chrome, Kpi, PrimaryBtn, SectionOpener, TermKv } from '@/components';
+import { POOL } from '@/data/fixtures';
+import { useAztec } from '@/aztec/AztecProvider';
+import { fetchPoolStats } from '@/data/pool';
 
 const APY = [6.4, 6.8, 7.1, 6.9, 7.0, 7.3, 7.4, 7.6, 7.5, 7.7, 7.8, 7.6];
 
 export function LE1PoolDetail() {
   const nav = useNavigate();
+  const { shares, vault, accounts } = useAztec();
+  const [totalAssets, setTotalAssets] = useState<bigint | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const owner = accounts.lender.address;
+    (async () => {
+      try {
+        const stats = await fetchPoolStats(vault, shares, owner);
+        if (cancelled) return;
+        setTotalAssets(stats.totalAssets);
+      } catch {
+        /* leave fixtures in place */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [shares, vault, accounts]);
+
+  // Live assets under management once loaded; fall back to the fixture label meanwhile.
+  const poolSizeLabel =
+    totalAssets === null
+      ? POOL.sizeLabel
+      : `$${Number(totalAssets).toLocaleString()}`;
+
   const W = 600;
   const H = 170;
   const x = (i: number) => (i / (APY.length - 1)) * W;
@@ -71,7 +101,7 @@ export function LE1PoolDetail() {
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', border: `1px solid ${T.text}` }}>
           <Kpi label="Net APY" value="7.6%" sub="↑ 0.2% / 30d" highlight />
-          <Kpi label="Pool size" value="$24.8M" sub="+$1.4M / 30d" />
+          <Kpi label="Pool size" value={poolSizeLabel} sub="+$1.4M / 30d" />
           <Kpi label="Utilisation" value="78%" sub="target 70–85%" />
           <Kpi label="Active loans" value="1,284" sub="avg $14.2k" />
           <Kpi label="12mo defaults" value="1.8%" sub="net of recoveries" />

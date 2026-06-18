@@ -114,13 +114,15 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   }
 
   // 2) Fresh deploy.
-  // USDT, initial supply minted to the lender so they can fund the vault.
+  // USDT, initial supply minted to the lender so they can fund the vault. The app works in whole
+  // (unscaled) units throughout — deposits, draws and the dev seed are all plain numbers — so the
+  // initial supply is unscaled too (not * 10**decimals), keeping every balance on one scale.
   const { contract: token } = await TokenContract.deploy(
     wallet,
     'USD StableCoin',
     'USDT',
     18,
-    1_000_000n * 10n ** 18n,
+    1_000_000n,
     lender.address,
   ).send({ from });
 

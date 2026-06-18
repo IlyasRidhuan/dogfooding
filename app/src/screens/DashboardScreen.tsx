@@ -13,7 +13,8 @@ import {
   StatusBadge,
 } from '@/components';
 import { ALL_LOANS, REPUTATION } from '@/data/fixtures';
-import { fetchActiveLoans } from '@/data/loans';
+import { fetchActiveLoans, fetchReceipts, displayId, LoanStatusCode, type RawReceipt } from '@/data/loans';
+import { getLatePayments, getLoanLabel } from '@/data/loanClientStore';
 import { useAztec } from '@/aztec/AztecProvider';
 
 export function DashboardScreen() {
@@ -35,6 +36,22 @@ export function DashboardScreen() {
     };
   }, [lending, accounts]);
   const loans = realLoans && realLoans.length > 0 ? realLoans : ALL_LOANS;
+
+  // Closed loans (paid-off): real repayment receipts only — no fixtures. Empty until the borrower
+  // has settled a loan, in which case the section is omitted entirely.
+  const [receipts, setReceipts] = useState<RawReceipt[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetchReceipts(lending, accounts.borrower.address)
+      .then((rs) => !cancelled && setReceipts(rs))
+      .catch((e) => {
+        console.warn('[dashboard] failed to read receipts:', (e as Error).message);
+        if (!cancelled) setReceipts([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts]);
 
   // The featured ("Active loans") box shows whichever loan the user picks from the All loans list,
   // defaulting to the first.
@@ -101,7 +118,7 @@ export function DashboardScreen() {
                 <Stat label="rate" value={`${selected.rate}%`} sub="fixed" />
               </div>
               <div style={{ marginTop: 14 }}>
-                <ProgressDiamonds total={selected.paymentsTotal} paid={selected.paymentsMade} />
+                <ProgressDiamonds total={selected.paymentsTotal} paid={selected.paymentsMade} lateIndices={getLatePayments(selected.loanIdHex)} overdue={selected.status === 'late'} />
               </div>
               <div style={{ marginTop: 16 }}>
                 <PrimaryBtn onClick={() => nav(`/loans/${selected.id}/pay`)}>Pay now</PrimaryBtn>
@@ -195,6 +212,54 @@ export function DashboardScreen() {
             })}
           </div>
         </div>
+
+        {receipts.length > 0 && (
+          <div>
+            <SectionOpener label={`Closed loans · ${receipts.length}`} />
+            <div style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
+              {receipts.map((r) => {
+                const id = displayId(r.loanIdHex);
+                const cured = r.loanStatus === LoanStatusCode.CURED;
+                return (
+                  <div
+                    key={id}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '90px 1.4fr 1fr 160px',
+                      padding: '9px 0',
+                      borderBottom: `1px solid ${T.ruleSoft}`,
+                      fontSize: 13,
+                      alignItems: 'center',
+                      fontFamily: F.text,
+                    }}
+                  >
+                    <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone }}>№{id}</span>
+                    <span style={{ color: T.text }}>{getLoanLabel(r.loanIdHex) ?? 'Untitled loan'}</span>
+                    <span style={{ fontFamily: F.serif, fontSize: 18, fontWeight: 300, color: T.text }}>
+                      ${Number(r.totalRepaid).toLocaleString()}
+                    </span>
+                    <span style={{ justifySelf: 'end' }}>
+                      <span
+                        style={{
+                          fontFamily: F.mono,
+                          fontSize: 10,
+                          letterSpacing: '0.08em',
+                          textTransform: 'uppercase',
+                          color: T.stone,
+                          border: `1px solid ${T.rule}`,
+                          background: T.statusBg,
+                          padding: '2px 7px',
+                        }}
+                      >
+                        {cured ? 'paid · was late' : 'paid off'}
+                      </span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </Chrome>
   );

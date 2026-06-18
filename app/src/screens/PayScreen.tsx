@@ -25,6 +25,8 @@ import {
 } from '@/data/loans';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
+import { balanceOfPrivate } from '@/data/pool';
+import { getLatePayments, markPaymentLate } from '@/data/loanClientStore';
 import { Fr } from '@aztec/aztec.js/fields';
 
 const PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
@@ -49,7 +51,7 @@ export function PayScreen() {
   const nav = useNavigate();
   const { loanId } = useParams<{ loanId: string }>();
   const id = loanId ?? FEATURED_LOAN.id;
-  const { accounts, lending } = useAztec();
+  const { accounts, lending, token } = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
 
   // The on-chain loan behind this route (null = none found -> fixture/demo mode) + its public status.
@@ -74,6 +76,21 @@ export function PayScreen() {
       cancelled = true;
     };
   }, [lending, accounts, id]);
+
+  // The borrower's real private USDC balance (null while loading / on error -> fixture fallback).
+  const [walletBalance, setWalletBalance] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    balanceOfPrivate(token, accounts.borrower.address)
+      .then((b) => !cancelled && setWalletBalance(Number(b)))
+      .catch((e) => {
+        console.warn('[pay] failed to read wallet balance:', (e as Error).message);
+        if (!cancelled) setWalletBalance(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, accounts]);
 
   // Real figures when we have the loan note, else the seeded fixtures so the screen still renders.
   const loan: Loan = raw ? toLoan(raw) : FEATURED_LOAN;
@@ -140,8 +157,14 @@ export function PayScreen() {
     }
     void (async () => {
       const ps = await fetchLoanStatus(lending, accounts.borrower.address, raw.loanIdHex).catch(() => null);
-      if (ps === LoanStatusCode.DEFAULT) nav('/loans');
-      else nav(final ? `/loans/${id}/closed` : `/loans/${id}/pay/done`);
+      if (ps === LoanStatusCode.DEFAULT) {
+        nav('/loans');
+        return;
+      }
+      // This payment just cured a LATE loan, so the installment we paid (index = pre-payment count)
+      // was paid late. Record it so the progress diamonds render it grey from here on.
+      if (isLate) markPaymentLate(raw.loanIdHex, loan.paymentsMade);
+      nav(final ? `/loans/${id}/closed` : `/loans/${id}/pay/done`);
     })();
   };
 
@@ -215,7 +238,7 @@ export function PayScreen() {
               {WALLET.borrower}
             </span>
             <br />
-            <span style={{ color: T.text }}>${WALLET.balance.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>${Number(walletBalance ?? WALLET.balance).toLocaleString('en-US')} USDC available</span>
           </div>
         </div>
 
@@ -270,7 +293,7 @@ export function PayScreen() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds total={loan.paymentsTotal} paid={loan.paymentsMade} />
+                <ProgressDiamonds total={loan.paymentsTotal} paid={loan.paymentsMade} lateIndices={getLatePayments(raw?.loanIdHex)} overdue={isLate} />
               </div>
             </div>
             <Stat label="paid" value={`$${loan.paidAmount.toLocaleString()}`} sub={`${loan.paymentsMade} of ${loan.paymentsTotal}`} />

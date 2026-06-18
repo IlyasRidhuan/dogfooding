@@ -75,7 +75,7 @@ pub contract Lending {
     global CREDIT_DEFAULT: u8 = 2;
     global CREDIT_INACTIVE: u8 = 3;
 
-    #[derive(Eq, Packable)]
+    #[derive(Eq, Packable, Serialize, Deserialize)]
     #[note]
     pub struct CreditLineNote {
         owner_id: Field,
@@ -195,12 +195,11 @@ pub contract Lending {
         // NOTE: pool write-down deliberately omitted for now (we're only identifying the default).
     }
 
+    // TODO: Credit line limit should be derived from reputation
     #[external("private")]
-    fn open_credit_line(owner_id: Field) {
+    fn open_credit_line(owner_id: Field, /* TEMP FOR APP: */ limit: u128 ) {
         // TODO: Authenticate owner_id
         let owner = self.msg_sender();
-        // TODO: Credit line limit should be derived from reputation
-        let limit = 1000000000;
         let initial_note =
             CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: CREDIT_ACTIVE };
         self.storage.credit_lines.at(owner).initialize(initial_note).deliver(
@@ -481,6 +480,12 @@ pub contract Lending {
         owner: AztecAddress,
     ) -> BoundedVec<RepaymentReceipt, MAX_NOTES_PER_PAGE> {
         self.storage.repayment_receipts.at(owner).view_notes(NoteViewerOptions::new())
+    }
+
+    /// Read the caller's credit line off-chain, via the PXE's discovered notes (utility, not a tx).
+    #[external("utility")]
+    unconstrained fn get_credit_line(owner: AztecAddress) -> CreditLineNote {
+        self.storage.credit_lines.at(owner).view_note()
     }
 
     /// TEMP: for initial default flow. Read the temp leaky public loan status by id.

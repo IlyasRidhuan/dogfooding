@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -15,6 +15,7 @@ import {
 import { LENDER_POSITION, POOL, WALLET } from '@/data/fixtures';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
+import { balanceOfPublic, fetchLenderPosition, fetchPoolStats } from '@/data/pool';
 import { Fr } from '@aztec/aztec.js/fields';
 import { SetPublicAuthwitContractInteraction } from '@aztec/aztec.js/authorization';
 
@@ -38,17 +39,63 @@ const fmtSharesInt = (n: number) => Math.round(n).toLocaleString('en-US');
 
 export function DepositScreen() {
   const nav = useNavigate();
-  const {accounts, wallet, token, vault} = useAztec();
+  const {accounts, wallet, token, vault, shares} = useAztec();
   const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
   const [selectedIdx, setSelectedIdx] = useState<number | null>(2); // $50,000 default
 
+  // Live pool/wallet figures (null while loading / on error -> fixture fallback). Same reads the
+  // /pool and /pool/withdraw screens use, so the numbers agree across all three.
+  const [lenderBalance, setLenderBalance] = useState<number | null>(null);
+  const [poolSharePrice, setPoolSharePrice] = useState<number | null>(null);
+  const [poolSize, setPoolSize] = useState<number | null>(null);
+  const [poolSharesSupply, setPoolSharesSupply] = useState<number | null>(null);
+  const [lenderShares, setLenderShares] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const lender = accounts.lender.address;
+    (async () => {
+      try {
+        const [usdc, stats, position] = await Promise.all([
+          balanceOfPublic(token, lender),
+          fetchPoolStats(vault, shares, lender),
+          fetchLenderPosition(vault, shares, lender),
+        ]);
+        if (cancelled) return;
+        setLenderBalance(Number(usdc));
+        setPoolSharePrice(stats.sharePrice);
+        setPoolSize(Number(stats.totalAssets));
+        setPoolSharesSupply(Number(stats.sharesSupply));
+        setLenderShares(Number(position.shares));
+      } catch (e) {
+        console.warn('[deposit] failed to read pool data:', (e as Error).message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token, vault, shares, accounts]);
+
+  // Real share price / share balance with fixture fallbacks.
+  const sharePrice = poolSharePrice ?? POOL.sharePrice;
+  const ownedShares = lenderShares ?? LENDER_POSITION.sharesOwned;
+  const poolSizeLabel = poolSize === null ? POOL.sizeLabel : `$${poolSize.toLocaleString()}`;
+
   const amount = selectedIdx === null ? 0 : PRESETS[selectedIdx]!.amount;
-  const sharesPurchased = amount / POOL.sharePrice;
-  const totalShares = LENDER_POSITION.sharesOwned + sharesPurchased;
-  const positionValue = totalShares * POOL.sharePrice;
-  /* Pool ownership: scale current ownership by the share change. */
+  const sharesPurchased = amount / sharePrice;
+  const totalShares = ownedShares + sharesPurchased;
+  const positionValue = totalShares * sharePrice;
+  /* Projected pool ownership = your shares / total shares, both after this deposit. Uses live
+   * supply when available; falls back to the fixture heuristic. Guarded so an empty pool (0
+   * shares held / 0 supply) never yields Infinity. */
+  const projectedSupply = poolSharesSupply === null ? null : poolSharesSupply + sharesPurchased;
   const newOwnershipPct =
-    LENDER_POSITION.poolOwnershipPct * (totalShares / LENDER_POSITION.sharesOwned);
+    projectedSupply !== null
+      ? projectedSupply === 0
+        ? 0
+        : (totalShares / projectedSupply) * 100
+      : ownedShares === 0
+        ? 0
+        : LENDER_POSITION.poolOwnershipPct * (totalShares / ownedShares);
   const projectedYield = (amount * POOL.netApy) / 100;
 
   const togglePreset = (i: number) => setSelectedIdx((prev) => (prev === i ? null : i));
@@ -174,7 +221,7 @@ export function DepositScreen() {
               {WALLET.lender}
             </span>
             <br />
-            <span style={{ color: T.text }}>${WALLET.lenderBalance.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>{fmtUsd(Number(lenderBalance ?? WALLET.lenderBalance))} USDC available</span>
           </div>
         </div>
 
@@ -213,10 +260,10 @@ export function DepositScreen() {
                   color: T.text,
                 }}
               >
-                {POOL.sizeLabel}
+                {poolSizeLabel}
               </div>
             </div>
-            <Stat label="share price" value={`$${POOL.sharePrice.toFixed(4)}`} sub="NAV, live" />
+            <Stat label="share price" value={`$${sharePrice.toFixed(4)}`} sub="NAV, live" />
             <Stat label="net APY" value={`${POOL.netApy}%`} sub="trailing 30d" />
             <Stat label="utilisation" value="71%" sub="$17.5M lent" />
           </div>
@@ -267,7 +314,7 @@ export function DepositScreen() {
                   marginTop: 6,
                 }}
               >
-                USDC · at ${POOL.sharePrice.toFixed(4)} / share
+                USDC · at ${sharePrice.toFixed(4)} / share
               </div>
             </div>
 
@@ -311,7 +358,7 @@ export function DepositScreen() {
             >
               <span style={{ color: T.stone }}>Share price (NAV)</span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>
-                ${POOL.sharePrice.toFixed(4)}
+                ${sharePrice.toFixed(4)}
               </span>
               <span style={{ color: T.stone }}>Shares purchased</span>
               <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>

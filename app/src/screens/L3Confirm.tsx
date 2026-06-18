@@ -5,7 +5,7 @@ import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Sol
 import { useApplicationState, type Cadence } from '@/state/ApplicationState';
 import { calcQuote, Quote } from '@/data/quote';
 import { activeLoanIdSet, fetchActiveLoans } from '@/data/loans';
-import { setLoanLabel } from '@/data/loanLabels';
+import { setLoanLabel } from '@/data/loanClientStore';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 
@@ -95,7 +95,7 @@ export function L3Confirm() {
     setDrawNotice(drawn ? null : { tone: 'alert', text: 'No funds drawn — you have a defaulted loan.' });
 
     // Snapshot existing loan ids so we can identify the one this draw-down creates and remember its
-    // label (labels aren't stored on-chain — see loanLabels).
+    // label (labels aren't stored on-chain — see loanClientStore).
     const before = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
     try {
       await runProving(`Drawing $${amount.toLocaleString()}`, [

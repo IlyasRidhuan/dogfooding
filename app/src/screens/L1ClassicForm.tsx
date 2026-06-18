@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -16,6 +16,8 @@ import {
   type Cadence,
 } from '@/state/ApplicationState';
 import { calcQuote } from '@/data/quote';
+import { fetchCreditLine, type CreditLine } from '@/data/loans';
+import { useAztec } from '@/aztec/AztecProvider';
 
 /* L1 exposes a deliberately narrow set of terms — for the "classic form"
  * three-option presentation. The richer set lives on /borrow/tune. */
@@ -47,8 +49,25 @@ function snapTerm(m: number): L1Term {
 
 export function L1ClassicForm() {
   const nav = useNavigate();
+  const { accounts, lending } = useAztec();
   const { loanDraft, updateLoanDraft } = useApplicationState();
   const { amount, termMonths, cadence, name } = loanDraft;
+
+  // The borrower's real on-chain credit line (null while loading / on error /
+  // if they haven't opened one yet -> show nothing rather than invent a number).
+  const [creditLine, setCreditLine] = useState<CreditLine | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchCreditLine(lending, accounts.borrower.address)
+      .then((cl) => !cancelled && setCreditLine(cl))
+      .catch((e) => {
+        console.warn('[borrow] failed to read credit line:', (e as Error).message);
+        if (!cancelled) setCreditLine(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts]);
 
   /* If the user arrived from /borrow/tune holding a term value that's not in
    * L1's narrow set (e.g. 3 or 36), snap it to the nearest L1 option so the
@@ -104,6 +123,20 @@ export function L1ClassicForm() {
               suffix="USDC"
               placeholder="0"
             />
+
+            {creditLine && (
+              <span
+                style={{
+                  fontFamily: F.mono,
+                  fontSize: 11,
+                  color: T.stone,
+                  letterSpacing: '0.06em',
+                  marginTop: -10,
+                }}
+              >
+                Available to borrow: ${Number(creditLine.available).toLocaleString()}
+              </span>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               <SelectField

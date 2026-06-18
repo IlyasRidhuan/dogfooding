@@ -14,6 +14,7 @@ import {
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
 import type { Loan } from '@/data/types';
 import { fetchRawLoanByDisplayId, toLoan, type RawLoan } from '@/data/loans';
+import { getLatePayments } from '@/data/loanClientStore';
 import { computeSchedule } from '@/data/loanSchedule';
 import { useAztec } from '@/aztec/AztecProvider';
 
@@ -157,7 +158,7 @@ export function ReceiptScreen() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds total={paymentsTotal} paid={paymentsMade} />
+                <ProgressDiamonds total={paymentsTotal} paid={paymentsMade} lateIndices={getLatePayments(loan?.loanIdHex)} />
               </div>
             </div>
             <Stat label="paid" value={`$${paidAmount.toLocaleString()}`} sub={`${paymentsMade} of ${paymentsTotal}`} />
