@@ -128,6 +128,9 @@ vault_contract: {
     /** get_active_loans(owner: struct) */
     get_active_loans: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** get_repayment_receipts(owner: struct) */
+    get_repayment_receipts: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** mark_default(loan_id: field) */
     mark_default: ((loan_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 

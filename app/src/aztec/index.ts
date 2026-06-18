@@ -149,6 +149,13 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   await vault.methods.set_shares_token(shares.address).send({ from });
   await vault.methods.set_lending_contract(lending.address).send({ from });
 
+  // TEMP: fund the borrower with USDT so loans with interest can be fully repaid in testing.
+  // MW Note: transferred from lender for ease of use.
+  const DEV_BORROWER_SEED = 100_000n;
+  await token.methods
+    .transfer_public_to_private(lender.address, borrower.address, DEV_BORROWER_SEED, 0)
+    .send({ from: lender.address });
+
   saveCachedAddresses({
     token: token.address.toString(),
     shares: shares.address.toString(),

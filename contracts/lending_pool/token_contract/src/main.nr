@@ -315,6 +315,16 @@ pub contract Token {
         self.storage.public_balances.at(owner).read()
     }
 
+    /// @notice Asserts the public balance of `owner`
+    /// @param owner The address of the owner
+    /// @return The balance of the public balance of `owner`
+    #[external("public")]
+    #[view]
+    fn assert_public_balance(owner: AztecAddress, amount: u128) {
+        let bal = self.storage.public_balances.at(owner).read();
+        assert(amount <= bal, "Public balance too low");
+    }
+
     /// @notice Returns the total supply of the token
     /// @return The total supply of the token
     #[external("public")]

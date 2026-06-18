@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -6,18 +7,105 @@ import {
   KV,
   PrimaryBtn,
   ProgressDiamonds,
+  ProvingModal,
   SectionOpener,
   Stat,
   StatusBadge,
 } from '@/components';
 import { FEATURED_LOAN, NEXT_PAYMENT, WALLET } from '@/data/fixtures';
+import type { Loan } from '@/data/types';
+import { fetchRawLoanByDisplayId, nextPayment, toLoan, type NextPayment, type RawLoan } from '@/data/loans';
+import { useAztec } from '@/aztec/AztecProvider';
+import { useProvingFlow } from '@/aztec/useProvingFlow';
+import { Fr } from '@aztec/aztec.js/fields';
+
+const PROFILE_OPTS = { profileMode: 'full', skipProofGeneration: true } as const;
+
+const fmtUsd = (n: number) =>
+  n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Display fallback when this route has no on-chain loan behind it (keeps the screen standalone).
+const FIXTURE_NEXT: NextPayment = {
+  amount: NEXT_PAYMENT.amount,
+  principal: NEXT_PAYMENT.principal,
+  interest: NEXT_PAYMENT.interest,
+  isFinal: false,
+  afterRemaining: NEXT_PAYMENT.afterRemaining,
+  afterPaymentsLeft: NEXT_PAYMENT.afterPaymentsLeft,
+  paymentsTotal: NEXT_PAYMENT.afterPaymentsTotal,
+  afterNextDue: NEXT_PAYMENT.afterNextDue,
+  finalPaymentDate: NEXT_PAYMENT.afterFinal,
+};
 
 export function PayScreen() {
   const nav = useNavigate();
   const { loanId } = useParams<{ loanId: string }>();
   const id = loanId ?? FEATURED_LOAN.id;
+  const { accounts, lending } = useAztec();
+  const { state: proving, run: runProving, close: closeProving } = useProvingFlow();
+
+  // The on-chain loan behind this route (null = none found -> fixture/demo mode).
+  const [raw, setRaw] = useState<RawLoan | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetchRawLoanByDisplayId(lending, accounts.borrower.address, id)
+      .then((r) => !cancelled && setRaw(r))
+      .catch((e) => {
+        console.warn('[pay] failed to read loan:', (e as Error).message);
+        if (!cancelled) setRaw(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts, id]);
+
+  // Real figures when we have the loan note, else the seeded fixtures so the screen still renders.
+  const loan: Loan = raw ? toLoan(raw) : FEATURED_LOAN;
+  const np: NextPayment = raw ? nextPayment(raw) : FIXTURE_NEXT;
+  const [dollars, cents] = fmtUsd(np.amount).split('.');
+
+  const sendPayment = async () => {
+    // No on-chain loan behind this route: keep the demo navigable.
+    if (!raw) {
+      nav(`/loans/${id}/pay/done`);
+      return;
+    }
+    const borrower = accounts.borrower.address;
+    // `repay` enqueues a nested vault -> token `transfer_private_to_public(borrower, vault, amount,
+    // nonce)`. Because the vault (not the borrower) is the caller of that transfer, the token
+    // requires a private authwit from the borrower for that exact call. The EmbeddedWallet captures
+    // the call-authorization request during its pre-send simulation and generates that authwit
+    // automatically, so we only need to pass a fresh nonce. (Contrast DepositScreen, where a *public*
+    // authwit must be written on-chain in a separate tx and so is constructed explicitly.)
+    const nonce = Fr.random();
+    const call = lending.methods.repay(Fr.fromString(raw.loanIdHex), nonce);
+    try {
+      await runProving(`Paying $${fmtUsd(np.amount)}`, [
+        {
+          label: np.isFinal ? 'Repay & close loan' : 'Repay loan',
+          visibility: 'private', // repay mutates private loan + credit-line notes
+          profile: () => call.profile({ ...PROFILE_OPTS, from: borrower }),
+          send: () => call.send({ from: borrower }),
+        },
+      ]);
+    } catch {
+      // surfaced in the modal; stay on the page
+    }
+  };
+
+  // On a successful repay, move to the receipt (or, on the final payment, the completion screen).
+  // Those screens read the resulting state from chain — see the getter TODOs in
+  // lending_contract/src/main.nr.
+  const onProvingClose = () => {
+    const done = proving.phase === 'done';
+    const final = np.isFinal;
+    closeProving();
+    if (done) nav(final ? `/loans/${id}/closed` : `/loans/${id}/pay/done`);
+  };
+
   return (
     <Chrome tab="UNRUGD — make a payment" url={`unrugd.xyz/loans/${id}/pay`} navActive="loans">
+      <ProvingModal {...proving} onClose={onProvingClose} />
       <div
         style={{
           padding: '22px 48px 18px',
@@ -51,7 +139,7 @@ export function PayScreen() {
                 margin: '6px 0 0',
               }}
             >
-              June payment.
+              {np.isFinal ? 'Final payment.' : 'Make a payment.'}
             </h1>
           </div>
           <div
@@ -84,8 +172,8 @@ export function PayScreen() {
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <SectionOpener label={`Loan №${FEATURED_LOAN.id} · ${FEATURED_LOAN.label}`}>
-            <StatusBadge status="on-track" />
+          <SectionOpener label={`Loan №${loan.id} · ${loan.label}`}>
+            <StatusBadge status={loan.status === 'late' ? 'late' : 'on-track'} />
           </SectionOpener>
           <div
             style={{
@@ -118,7 +206,7 @@ export function PayScreen() {
                   color: T.text,
                 }}
               >
-                ${FEATURED_LOAN.remaining.toLocaleString()}
+                ${loan.remaining.toLocaleString()}
               </div>
             </div>
             <div>
@@ -134,12 +222,12 @@ export function PayScreen() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds />
+                <ProgressDiamonds total={loan.paymentsTotal} paid={loan.paymentsMade} />
               </div>
             </div>
-            <Stat label="paid" value="$2,235" sub="3 of 18" />
-            <Stat label="monthly" value="$745.20" />
-            <Stat label="rate" value="7.2%" sub="fixed" />
+            <Stat label="paid" value={`$${loan.paidAmount.toLocaleString()}`} sub={`${loan.paymentsMade} of ${loan.paymentsTotal}`} />
+            <Stat label="monthly" value={`$${fmtUsd(loan.monthlyPayment)}`} />
+            <Stat label="rate" value={`${loan.rate}%`} sub="fixed" />
           </div>
         </div>
 
@@ -177,7 +265,8 @@ export function PayScreen() {
                   color: T.text,
                 }}
               >
-                $745<span style={{ fontSize: 54, letterSpacing: '-0.03em' }}>.20</span>
+                ${dollars}
+                <span style={{ fontSize: 54, letterSpacing: '-0.03em' }}>.{cents}</span>
               </div>
               <div
                 style={{
@@ -188,7 +277,7 @@ export function PayScreen() {
                   marginTop: 6,
                 }}
               >
-                USDC · due Jun 16, 2026
+                USDC · {np.isFinal ? 'final payment · closes the loan' : `due ${loan.nextDueDate || '—'}`}
               </div>
             </div>
             <div style={{ height: 1, background: T.rule, margin: '14px 0' }} />
@@ -203,9 +292,9 @@ export function PayScreen() {
               }}
             >
               <span style={{ color: T.stone }}>Principal</span>
-              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${NEXT_PAYMENT.principal.toFixed(2)}</span>
+              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${fmtUsd(np.principal)}</span>
               <span style={{ color: T.stone }}>Interest</span>
-              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${NEXT_PAYMENT.interest.toFixed(2)}</span>
+              <span style={{ fontFamily: F.mono, fontSize: 13, color: T.text }}>${fmtUsd(np.interest)}</span>
               <span style={{ color: T.stone }}>
                 Network fee
               </span>
@@ -214,7 +303,7 @@ export function PayScreen() {
               <span style={{ fontFamily: F.mono, fontSize: 12, color: T.text }}>{WALLET.borrower}</span>
             </div>
             <div style={{ marginTop: 18, display: 'flex', gap: 8 }}>
-              <PrimaryBtn onClick={() => nav(`/loans/${id}/pay/done`)}>Send Payment</PrimaryBtn>
+              <PrimaryBtn onClick={sendPayment}>{np.isFinal ? 'Pay & close loan' : 'Send Payment'}</PrimaryBtn>
               <GhostBtn onClick={() => nav('/loans')}>Cancel</GhostBtn>
             </div>
           </div>
@@ -230,13 +319,13 @@ export function PayScreen() {
                 gap: 10,
               }}
             >
-              <KV label="Remaining" value={`$${NEXT_PAYMENT.afterRemaining.toLocaleString()}`} big />
+              <KV label="Remaining" value={`$${np.afterRemaining.toLocaleString()}`} big />
               <KV
                 label="Payments left"
-                value={`${NEXT_PAYMENT.afterPaymentsLeft} of ${NEXT_PAYMENT.afterPaymentsTotal}`}
+                value={`${np.afterPaymentsLeft} of ${np.paymentsTotal}`}
               />
-              <KV label="Next due" value={NEXT_PAYMENT.afterNextDue} />
-              <KV label="Final payment" value={NEXT_PAYMENT.afterFinal} />
+              <KV label="Next due" value={np.isFinal ? '— closed' : np.afterNextDue || '—'} />
+              <KV label="Final payment" value={np.finalPaymentDate || '—'} />
             </div>
             <div
               style={{

@@ -29,6 +29,7 @@ pub contract Lending {
     global LATE: u8 = 2;
     global CURED: u8 = 3;
     global DEFAULT: u8 = 4;
+    // TODO Credit Line statuses? (1 = active for credit lines, other status not currently used)
     global DEFAULT_GRACE_SECS: u64 = 30 * 86_400; // overdue past the due date this long -> default-able
 
     #[derive(Eq, Packable, Serialize, Deserialize)]
@@ -47,7 +48,8 @@ pub contract Lending {
         loan_terms: LoanTerms,
         current_payment_count: u32,
         starting_timestamp: u64,
-        /// GOOD_STANDING / LATE
+        /// TODO: Always GOOD_STANDING atm - add LATE in a private set_late, DEFAULT in default flow,
+        /// CLOSED... never? notes are nullified when closed
         loan_status: u8,
     }
 
@@ -65,19 +67,22 @@ pub contract Lending {
         owner_id: Field,
         limit: u128,
         drawn: u128,
-        // Use an id for the loan now.
+        /// Use an id for the loan now.
         loan_count: u32,
-        // Active / Default / Inactive
+        /// Active / Default / Inactive /// MW Note: NOT the same constants as loan_status - diff scale (active = 1)
         status: u8,
     }
 
-    #[derive(Eq, Packable)]
+    // MW Note: added loan_id as part of completion flow for easier getters/match diagram - probably dont need both
+    // (TODO(MW)): look into why we had owner_id here, can prove ownership via H(owner_id, stuff) -> loan_id)
+    #[derive(Eq, Packable, Serialize, Deserialize)]
     #[note]
     pub struct RepaymentReceipt {
-        owner_id: Field,
+        // owner_id: Field,
+        loan_id: Field,
         loan_terms: LoanTerms,
         total_repaid: u128,
-        /// GOOD_STANDING / LATE
+        /// TODO: Always CLOSED atm - remove? (Diagram says can be CURED but thats used to signify paid but late)
         loan_status: u8,
     }
 
@@ -85,7 +90,7 @@ pub contract Lending {
     pub struct LoanStatusPublic {
         // When the next payment is due
         next_heartbeat_ts: u64,
-        /// GOOD_STANDING / LATE
+        /// GOOD_STANDING / CLOSED / LATE / CURED / DEFAULT
         loan_status: u8,
     }
 
@@ -111,6 +116,7 @@ pub contract Lending {
         self.storage.vault_contract.initialize(vault);
     }
 
+    // MW Note: why two fns (set/update) here? just easier to have a simple one to init and one to update existing?
     #[external("public")]
     #[only_self]
     fn set_loan_status(loan_id: Field, next_heartbeat_ts: u64) {
@@ -125,8 +131,10 @@ pub contract Lending {
         let mut s = self.storage.loan_status.at(loan_id).read();
         if closed {
             s.loan_status = CLOSED;
+            // MW Note: not resetting next_heartbeat_ts here since next_heartbeat_ts == 0 is used as signifier for non-existent loan.
+            // TODO make sure all getters etc check status before referencing heartbeat
         } else {
-            // If the loan_status was late, we dont go back to GOOD_STANDING, insteade it's just CURED
+            // If the loan_status was late, we dont go back to GOOD_STANDING, instead it's just CURED
             if s.loan_status == LATE {
                 s.loan_status = CURED;
             } else {
@@ -168,6 +176,7 @@ pub contract Lending {
         let owner = self.msg_sender();
         // TODO: Credit line limit should be derived from reputation
         let limit = 1000000000;
+        // TODO(default): use status constants
         let initial_note = CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: 1 };
         self.storage.credit_lines.at(owner).initialize(initial_note).deliver(
             MessageDelivery.ONCHAIN_CONSTRAINED,
@@ -200,7 +209,7 @@ pub contract Lending {
                     drawn: note.drawn + loan_terms.principal,
                     limit: note.limit,
                     loan_count: note.loan_count + 1,
-                    status: note.status,
+                    status: note.status, // TODO(default): update? and use status constants
                 }
             })
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
@@ -221,7 +230,7 @@ pub contract Lending {
                     loan_terms,
                     current_payment_count: 0,
                     starting_timestamp: self.context.get_anchor_block_header().timestamp(),
-                    loan_status: 0,
+                    loan_status: GOOD_STANDING,
                 },
             )
             .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
@@ -242,6 +251,8 @@ pub contract Lending {
         let options = NoteGetterOptions::new()
             .select(LoanNote::properties().loan_id, Comparator.EQ, loan_id)
             .set_limit(1);
+        // TODO(MW): Double check how set_limit works here - assuming below is constrained to return either 0 or 1 notes.
+        // If so we should be ok to check len is 1 since uniqueness should be guaranteed by incrementing loan count in draw_down.
         let notes = self.storage.active_loans.at(owner).pop_notes(options);
         assert(notes.len() == 1, "Loan Not Found");
 
@@ -264,21 +275,35 @@ pub contract Lending {
                         limit: credit_line.limit,
                         drawn: credit_line.drawn - note.loan_terms.principal,
                         loan_count: credit_line.loan_count,
-                        status: credit_line.status,
+                        status: credit_line.status, // TODO(default): update? and use status constants
                     }
                 })
                 .deliver(MessageDelivery.ONCHAIN_CONSTRAINED);
             // Make repayment receipt
             let new_note = RepaymentReceipt {
-                owner_id,
+                // owner_id,
+                loan_id,
                 loan_terms: note.loan_terms,
                 total_repaid: schedule.total_owed,
-                loan_status: note.loan_status,
+                loan_status: CLOSED,
             };
             self.storage.repayment_receipts.at(owner).insert(new_note).deliver(
                 MessageDelivery.ONCHAIN_CONSTRAINED,
             );
             self.enqueue_self.update_loan_status(loan_id, 0, true);
+            // Claude frontend explanation vs screens:
+            // =====
+            // TODO(completion): this is the spot to reward a clean payoff. The completion screen
+            // shows a reputation bump ("763 +39") that is currently a hard-coded fixture because
+            // nothing on-chain moves it. To make it real, enqueue a call into the reputation
+            // contract here, e.g. `self.call(Reputation::at(rep_addr).record_repaid_loan(owner_id,
+            // note.loan_status))`, crediting an on-time (GOOD_STANDING) vs late (CURED) payoff
+            // differently, and store the reputation address as a PublicImmutable set in the
+            // constructor (like `vault_contract`). The app would then read the new score instead of
+            // the fixture (P3LoanComplete's reputation card). Until then it stays a fixture.
+            // =====
+            // TODO: bump reputation via reputation contract here
+
             // The amount to pay to finalise the loan is subtle, needs to absorb any dust remainder
             schedule.total_owed - schedule.repayment_amount * (note.current_payment_count as u128)
         } else {
@@ -288,7 +313,7 @@ pub contract Lending {
                 loan_terms: note.loan_terms,
                 current_payment_count: note.current_payment_count + 1,
                 starting_timestamp: note.starting_timestamp,
-                loan_status: note.loan_status,
+                loan_status: note.loan_status, // TODO(default): update?
             };
             self.storage.active_loans.at(owner).insert(new_note).deliver(
                 MessageDelivery.ONCHAIN_CONSTRAINED,
@@ -318,6 +343,14 @@ pub contract Lending {
         owner: AztecAddress,
     ) -> BoundedVec<LoanNote, MAX_NOTES_PER_PAGE> {
         self.storage.active_loans.at(owner).view_notes(NoteViewerOptions::new())
+    }
+
+    /// Read the caller's repayment receipts off-chain, via the PXE's discovered notes (utility, not a tx).
+    #[external("utility")]
+    unconstrained fn get_repayment_receipts(
+        owner: AztecAddress,
+    ) -> BoundedVec<RepaymentReceipt, MAX_NOTES_PER_PAGE> {
+        self.storage.repayment_receipts.at(owner).view_notes(NoteViewerOptions::new())
     }
 
     /// Derive the repayment schedule from loan terms. Pure + deterministic, so

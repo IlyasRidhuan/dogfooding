@@ -63,7 +63,7 @@ them, and caches the addresses. The wallet persists to IndexedDB and addresses t
 `localStorage`, so **subsequent refreshes reconnect instead of redeploying**.
 
 If you restart the sandbox, its on-chain state is wiped — clear the app's cache so
-it redeploys cleanly: DevTools → Application → **Clear site data** (removes the
+it redeploys cleanly: DevTools → Application → Storage → **Clear site data** (removes the
 `unrugd.addresses.v1` key and the IndexedDB wallet store), then reload.
 
 ## Notable bits

@@ -67,6 +67,10 @@ pub contract Vault {
 
         // Transfer public balance held by vault to private borrower balance
         let asset_token = self.storage.asset.read();
+
+        // TODO: temp - added for nicer error messages ('balance too low' vs 'underflow')
+        self.enqueue_view(Token::at(asset_token).assert_public_balance(self.address, amount));
+
         self.call(Token::at(asset_token).transfer_public_to_private(self.address, to, amount, 0));
 
         // Update total value of loans

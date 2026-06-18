@@ -76,6 +76,10 @@ const fmtDate = (unixSecs: bigint): string =>
         year: 'numeric',
       });
 
+// The short, human-facing loan id shown in the UI + carried in routes (e.g. "L-1A2B3C"). Derived
+// from the canonical loan_id hex; reversible only by matching against the borrower's loan set.
+export const displayId = (loanIdHex: string): string => `L-${loanIdHex.slice(-6).toUpperCase()}`;
+
 // Map a decoded LoanNote into the UI `Loan` (derives the schedule + pulls the browser-stored label).
 export function toLoan(r: RawLoan): Loan {
   const sched = computeSchedule({
@@ -94,7 +98,7 @@ export function toLoan(r: RawLoan): Loan {
   const status: LoanStatus = settled ? 'paid' : r.loanStatus === 0 ? 'on-track' : 'late';
 
   return {
-    id: `L-${r.loanIdHex.slice(-6).toUpperCase()}`,
+    id: displayId(r.loanIdHex),
     label: getLoanLabel(r.loanIdHex) ?? 'Untitled loan',
     principal,
     remaining,
@@ -118,4 +122,150 @@ export async function fetchActiveLoans(lending: LendingContract, owner: AztecAdd
 // Set of canonical loan_id hexes — used to detect the newly-created loan after a draw-down.
 export async function activeLoanIdSet(lending: LendingContract, owner: AztecAddress): Promise<Set<string>> {
   return new Set((await fetchLoanNotes(lending, owner)).map((n) => n.loanIdHex));
+}
+
+// MW Note: most of the below Claude generated for screens!
+
+// Find the raw LoanNote behind a short display id (e.g. from a route param). null if not found.
+export async function fetchRawLoanByDisplayId(
+  lending: LendingContract,
+  owner: AztecAddress,
+  id: string,
+): Promise<RawLoan | null> {
+  const notes = await fetchLoanNotes(lending, owner);
+  return notes.find((n) => displayId(n.loanIdHex) === id) ?? null;
+}
+
+// A RepaymentReceipt decoded from the contract (minted once, on full repayment).
+export interface RawReceipt {
+  loanIdHex: string;
+  principal: bigint;
+  aprInBps: bigint;
+  durationSecs: bigint;
+  freqSecs: bigint;
+  totalRepaid: bigint;
+  loanStatus: number;
+}
+
+// Call the lending `get_repayment_receipts` utility getter and decode the returned BoundedVec.
+export async function fetchReceipts(lending: LendingContract, owner: AztecAddress): Promise<RawReceipt[]> {
+  const sim = await lending.methods.get_repayment_receipts(owner).simulate({ from: owner });
+  const result = (sim as { result?: unknown }).result ?? sim;
+  const bv = result as { storage?: unknown[]; len?: unknown };
+  const items: unknown[] = Array.isArray(result) ? result : (bv.storage ?? []);
+  const len = bv.len !== undefined ? Number(toBig(bv.len)) : items.length;
+
+  const out: RawReceipt[] = [];
+  for (let i = 0; i < len && i < items.length; i++) {
+    const n = items[i] as Record<string, unknown>;
+    // Skip empty BoundedVec slots (a real loan_id is a nonzero poseidon hash).
+    if (toBig(n.loan_id) === 0n) continue;
+    const terms = n.loan_terms as Record<string, unknown>;
+    out.push({
+      loanIdHex: toHex(n.loan_id),
+      principal: toBig(terms.principal),
+      aprInBps: toBig(terms.apr_in_bps),
+      durationSecs: toBig(terms.loan_duration_in_secs),
+      freqSecs: toBig(terms.payment_freq_in_secs),
+      totalRepaid: toBig(n.total_repaid),
+      loanStatus: Number(toBig(n.loan_status)),
+    });
+  }
+  return out;
+}
+
+// Find the repayment receipt behind a short display id (a loan is "closed" iff a receipt exists).
+export async function fetchReceiptByDisplayId(
+  lending: LendingContract,
+  owner: AztecAddress,
+  id: string,
+): Promise<RawReceipt | null> {
+  const receipts = await fetchReceipts(lending, owner);
+  return receipts.find((r) => displayId(r.loanIdHex) === id) ?? null;
+}
+
+// Summary for the completion screen, derived from a (closed-loan) repayment receipt.
+export interface CompletionSummary {
+  label: string;
+  paymentsTotal: number;
+  totalPaid: number;
+  totalInterest: number;
+  termMonths: number;
+  /** The final payment (absorbs rounding dust), mirroring repay. */
+  lastPayment: number;
+  rate: number;
+}
+
+export function completionSummary(r: RawReceipt): CompletionSummary {
+  const sched = computeSchedule({
+    principal: r.principal,
+    aprInBps: r.aprInBps,
+    durationSecs: r.durationSecs,
+    freqSecs: r.freqSecs,
+  });
+  const n = Number(sched.numberOfPayments);
+  const last = Number(sched.totalOwed - sched.repaymentAmount * BigInt(Math.max(0, n - 1)));
+  return {
+    label: getLoanLabel(r.loanIdHex) ?? 'Untitled loan',
+    paymentsTotal: n,
+    totalPaid: Number(r.totalRepaid),
+    totalInterest: Number(r.totalRepaid - r.principal),
+    termMonths: Math.max(1, Math.round(Number(r.durationSecs) / MONTH_SECS)),
+    lastPayment: last,
+    rate: Number(r.aprInBps) / 100,
+  };
+}
+
+// Preview of the *next* repayment, for the pay screen's "you're paying / after this payment" panels.
+export interface NextPayment {
+  amount: number;
+  principal: number;
+  interest: number;
+  /** This payment settles the loan (the contract closes it). */
+  isFinal: boolean;
+  afterRemaining: number;
+  afterPaymentsLeft: number;
+  paymentsTotal: number;
+  afterNextDue: string;
+  finalPaymentDate: string;
+}
+
+/* Derive the *next* repayment of a loan, mirroring the contract's `repay` branch
+ * (lending_contract/src/main.nr): a normal payment is `repaymentAmount`, but the final payment
+ * absorbs any rounding dust so the borrower pays exactly `totalOwed` over the term. The
+ * principal/interest split is reported against `principalPerRepayment` (what the vault decrements
+ * `total_value_of_loans` by), matching the contract's `principal_amount` argument. */
+export function nextPayment(r: RawLoan): NextPayment {
+  const sched = computeSchedule({
+    principal: r.principal,
+    aprInBps: r.aprInBps,
+    durationSecs: r.durationSecs,
+    freqSecs: r.freqSecs,
+  });
+  const paymentsTotal = Number(sched.numberOfPayments);
+  const made = r.paymentsMade;
+  const isFinal = made + 1 >= paymentsTotal;
+
+  // Contract: final amount = total_owed - repayment_amount * current_payment_count.
+  const amountBig = isFinal
+    ? sched.totalOwed - sched.repaymentAmount * BigInt(made)
+    : sched.repaymentAmount;
+  const principalBig = sched.principalPerRepayment;
+
+  const amount = Number(amountBig);
+  const principal = Math.min(amount, Number(principalBig));
+  const afterMade = made + 1;
+  const nextDue = isFinal ? 0n : r.startTs + BigInt(afterMade + 1) * r.freqSecs;
+
+  return {
+    amount,
+    principal,
+    interest: Math.max(0, amount - principal),
+    isFinal,
+    afterRemaining: Math.max(0, Number(r.principal) - Number(principalBig) * afterMade),
+    afterPaymentsLeft: paymentsTotal - afterMade,
+    paymentsTotal,
+    afterNextDue: fmtDate(nextDue),
+    finalPaymentDate: fmtDate(r.startTs + sched.numberOfPayments * r.freqSecs),
+  };
 }
