@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
+import { fpcProfile, fpcSend } from '@/aztec/fpc/feePayment';
 import {
   Chrome,
   Diamond,
@@ -144,9 +145,9 @@ export function DepositScreen() {
         {
           label: 'Deposit to pool',
           visibility: 'public', // deposit_public_to_public runs in the AVM
-          profile: () => deposit.profile({ ...profileOpts, from: lender }),
+          profile: () => fpcProfile(deposit, lender, profileOpts),
           estimateGas: () => publicGasOf(deposit),
-          send: () => deposit.send({ from: lender }),
+          send: () => fpcSend(deposit, lender),
         },
       ]);
       // The tx is mined by the time runProving resolves (the flow awaits the receipt), so this

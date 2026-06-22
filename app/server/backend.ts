@@ -31,6 +31,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { captureTls12 } from './capture_tls12.ts';
+// FPC quote signing (folded in from the standalone signer). This module lives under aztec-fpc/v5/ so
+// its @aztec/* imports resolve to local-v5 via that dir's node_modules symlink — the operator key
+// stays server-side here, never in the browser.
+import { getOperator, getQuote } from '../../aztec-fpc/v5/quote-routes.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -82,6 +86,30 @@ app.use(cors());
 app.use(express.json());
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
+
+// FPC fee-quote signing (operator key held server-side). The browser fetches the operator pubkey at
+// FPC deploy time and a signed quote per fee-paying tx; see app/src/aztec/fpc/feePayment.ts.
+app.get('/api/fpc/operator', async (_req, res) => {
+  try {
+    res.json(await getOperator());
+  } catch (e) {
+    res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+app.get('/api/fpc/quote', async (req, res) => {
+  try {
+    res.json(
+      await getQuote({
+        user: req.query.user,
+        acceptedAsset: req.query.accepted_asset,
+        fjAmount: req.query.fj_amount,
+      }),
+    );
+  } catch (e) {
+    res.status(400).json({ error: e instanceof Error ? e.message : String(e) });
+  }
+});
 
 // 1) Create a Hosted Link session. `hosted_link: {}` makes Plaid host the Link UI at its own URL
 //    (no cross-origin iframe embedded in our page), so the whole app can be cross-origin-isolated.
@@ -205,8 +233,14 @@ app.post('/api/plaid/capture', async (req, res) => {
   }
 });
 
-app.listen(PORT, () =>
+app.listen(PORT, () => {
   console.log(
     `[backend] http://localhost:${PORT}  (plaid: ${PLAID_ENV}, capture: in-process Node TLS1.2/AES-GCM via relay @ ${RELAY_URL})`,
-  ),
-);
+  );
+  // Warm up the FPC deploy+fund in the background so it's ready by the first fee-paying tx (lazy +
+  // memoised, so this just front-runs the work). Non-fatal: needs the sandbox + L1 up; if they're not,
+  // the first /api/fpc/* request retries, and the app falls back to Fee Juice meanwhile.
+  getOperator()
+    .then((f) => console.log(`[backend] FPC ready at ${f.fpc_address} (operator ${f.operator_address})`))
+    .catch((e) => console.warn(`[backend] FPC warmup deferred: ${e instanceof Error ? e.message : e}`));
+});

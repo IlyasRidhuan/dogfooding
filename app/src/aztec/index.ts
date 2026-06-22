@@ -46,7 +46,7 @@ export interface AztecEnv {
 // whenever a contract change makes a cached address stale (new ABI, bytecode, or authorized tier root),
 // which forces clients to drop the stale cache and deploy fresh. The current deployed tier root is
 // tierTree.root, set once at deploy via set_tier_root.
-const ADDRESS_CACHE_KEY = 'unrugd.addresses.v5';
+const ADDRESS_CACHE_KEY = 'unrugd.addresses.v6';
 
 interface CachedAddresses {
   token: string;
@@ -193,6 +193,13 @@ async function bootstrapAztec(): Promise<AztecEnv> {
     .send({ from: lender.address });
   await token.methods
     .transfer_public_to_public(lender.address, admin.address, usdToBaseUnits(200_000), 0)
+    .send({ from: lender.address });
+  // Give the lender PRIVATE USDT too. The FPC pays tx fees via transfer_private_to_private, pulling
+  // from the payer's PRIVATE balance — without this the lender (deposit/withdraw/mark) has only public
+  // USDT and every FPC-paid lender tx fails "Balance too low". (The borrower already gets $100k private
+  // above; the operator/admin only RECEIVES fees, so it needs no private seed.)
+  await token.methods
+    .transfer_public_to_private(lender.address, lender.address, usdToBaseUnits(50_000), 0)
     .send({ from: lender.address });
 
   // Admin seeds the pool with $100k immediately so loans are fundable from the first session. Same

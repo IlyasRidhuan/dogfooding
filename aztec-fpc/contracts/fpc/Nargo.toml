@@ -1,0 +1,13 @@
+[package]
+name = "fpc"
+type = "contract"
+authors = []
+compiler_version = ">=0.25.0"
+
+[dependencies]
+aztec = { path = "/Users/ilyas/Code/dogfooding/aztec-packages-private/noir-projects/aztec-nr/aztec" }
+# v5 port: use the lending app's own v5 Token (already compiles on local-v5; has the
+# transfer_private_to_private the FPC needs) instead of the vendored defi-wonderland token.
+token = { path = "/Users/ilyas/Code/dogfooding/lending_app/contracts/lending_pool/token_contract" }
+# token_bridge_contract DEFERRED with cold_start_entrypoint (not on the private fee path).
+schnorr = { tag = "v0.4.0", git = "https://github.com/noir-lang/schnorr" }

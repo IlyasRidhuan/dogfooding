@@ -35,6 +35,16 @@ export interface ProvingOperationView {
   /** DA gas for the public portion (`gasUsed.publicGas.daGas`), captured for
    *  completeness alongside l2Gas. */
   daGas?: number;
+  /** Total tx gas (DA / L2) — the whole tx incl. private side effects (the fee basis), distinct from
+   *  l2Gas/daGas above which are the PUBLIC (AVM) slice only. Set from the fee-payment profile. */
+  txDaGas?: number;
+  txL2Gas?: number;
+  /** Gas cost of this op in AZT (Fee Juice) — the real, varying number. Set from the fee-payment
+   *  profile; undefined when the op fell back to default Fee Juice. */
+  feeAzt?: number;
+  /** USDT charged for this op via the FPC at 1 AZT=$0.02 (paid in token, not Fee Juice). Undefined on
+   *  fallback. NB: sandbox gas is sub-cent, so this floors at the USDT minimum ($0.0001). */
+  feeUsd?: number;
 }
 
 export type ProvingPhase = 'idle' | 'simulating' | 'proving' | 'done' | 'error';
@@ -53,9 +63,14 @@ export interface ProvingState {
   totalL2Gas?: number;
 }
 
-/** Structural slice of TxProfileResult — avoids a hard import. */
+/** Structural slice of TxProfileResult — avoids a hard import. `fpcFeeUsd` is attached by fpcProfile
+ *  when the op pays its fee in USDT via the FPC. */
 interface ProfileLike {
   executionSteps: { functionName: string; gateCount?: number }[];
+  fpcGasDa?: number;
+  fpcGasL2?: number;
+  fpcFeeAzt?: number;
+  fpcFeeUsd?: number;
 }
 
 /** Structural slice of aztec.js `SimulationResult` (with `includeMetadata`):
@@ -143,9 +158,17 @@ export function useProvingFlow() {
           // 1) Profile to get the real circuit list (falls back to one row).
           setState((s) => ({ ...s, phase: 'simulating' }));
           let steps: ProvingStepView[];
+          let feeUsd: number | undefined;
+          let feeAzt: number | undefined;
+          let txDaGas: number | undefined;
+          let txL2Gas: number | undefined;
           try {
             const prof = await ops[i].profile();
             const es = (prof as ProfileLike).executionSteps ?? [];
+            feeUsd = (prof as ProfileLike).fpcFeeUsd;
+            feeAzt = (prof as ProfileLike).fpcFeeAzt;
+            txDaGas = (prof as ProfileLike).fpcGasDa;
+            txL2Gas = (prof as ProfileLike).fpcGasL2;
             console.debug(
               `[proving] ${ops[i].label}: profiled ${es.length} steps`,
               es.map((s) => s.functionName),
@@ -179,7 +202,7 @@ export function useProvingFlow() {
 
           setState((s) => {
             const operations = [...s.operations];
-            operations[i] = { ...operations[i], steps, l2Gas, daGas };
+            operations[i] = { ...operations[i], steps, l2Gas, daGas, feeUsd, feeAzt, txDaGas, txL2Gas };
             const totalL2Gas = operations.reduce<number | undefined>(
               (acc, op) => (op.l2Gas == null ? acc : (acc ?? 0) + op.l2Gas),
               undefined,

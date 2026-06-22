@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
+import { fpcProfile, fpcSend } from '@/aztec/fpc/feePayment';
 import { Chrome, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Stat, Stepper } from '@/components';
 import { SOURCES } from '@/data/sources';
 import { creditLimitForScore, scoreFromWeights, MAX_SCORE } from '@/data/creditScore';
@@ -61,8 +62,8 @@ export function O4ScoreReveal() {
         {
           label: 'Open credit line',
           visibility: 'private', // mutates a private CreditLineNote; verifies the score via the agency
-          profile: () => openCall.profile({ ...PROFILE_OPTS, from: borrower.address }),
-          send: () => openCall.send({ from: borrower.address }),
+          profile: () => fpcProfile(openCall, borrower.address, PROFILE_OPTS),
+          send: () => fpcSend(openCall, borrower.address),
         },
       ]);
     } catch {

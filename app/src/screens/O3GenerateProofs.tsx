@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Fr } from '@aztec/aztec.js/fields';
 import { T, F } from '@/tokens';
+import { fpcProfile, fpcSend } from '@/aztec/fpc/feePayment';
 import {
   BankProofInfoModal,
   Chrome,
@@ -279,16 +280,16 @@ export function O3GenerateProofs() {
       ops.push({
         label: 'Credit score · verify attestation',
         visibility: 'private' as const,
-        profile: () => attCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
-        send: () => attCall.send({ from: borrower.address }),
+        profile: () => fpcProfile(attCall, borrower.address, SUBMIT_PROFILE_OPTS),
+        send: () => fpcSend(attCall, borrower.address),
       });
     }
 
     ops.push({
       label: 'Register with credit agency',
       visibility: 'private' as const, // seeds the public strike accumulator to the point at infinity
-      profile: () => registerCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
-      send: () => registerCall.send({ from: borrower.address }),
+      profile: () => fpcProfile(registerCall, borrower.address, SUBMIT_PROFILE_OPTS),
+      send: () => fpcSend(registerCall, borrower.address),
     });
 
     if (bankProof && rec && tier) {
@@ -300,16 +301,16 @@ export function O3GenerateProofs() {
       ops.push({
         label: 'Record credit score (attested)',
         visibility: 'private' as const, // agency -> reputation cross-contract attestation check + note insert
-        profile: () => recordAttestedCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
-        send: () => recordAttestedCall.send({ from: borrower.address }),
+        profile: () => fpcProfile(recordAttestedCall, borrower.address, SUBMIT_PROFILE_OPTS),
+        send: () => fpcSend(recordAttestedCall, borrower.address),
       });
     } else {
       const recordCall = creditAgency.methods.record_score(id, CREDIT_SCORE_SOURCE_ID, BigInt(score));
       ops.push({
         label: 'Record credit score',
         visibility: 'private' as const, // inserts the private CreditScoreNote
-        profile: () => recordCall.profile({ ...SUBMIT_PROFILE_OPTS, from: borrower.address }),
-        send: () => recordCall.send({ from: borrower.address }),
+        profile: () => fpcProfile(recordCall, borrower.address, SUBMIT_PROFILE_OPTS),
+        send: () => fpcSend(recordCall, borrower.address),
       });
     }
 

@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
+import { fpcProfile, fpcSend } from '@/aztec/fpc/feePayment';
 import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Solid } from '@/components';
 import { useApplicationState, type Cadence } from '@/state/ApplicationState';
 import { calcQuote, Quote, SECS_PER_CADENCE } from '@/data/quote';
@@ -81,8 +82,8 @@ export function L3Confirm() {
         {
           label: 'Draw down loan',
           visibility: 'private', // draw_down mutates private loan + credit-line notes
-          profile: () => call.profile({ ...PROFILE_OPTS, from: borrower.address }),
-          send: () => call.send({ from: borrower.address }),
+          profile: () => fpcProfile(call, borrower.address, PROFILE_OPTS),
+          send: () => fpcSend(call, borrower.address),
         },
       ]);
       // On success, find the freshly-created loan_id and store its label. The new note can lag the

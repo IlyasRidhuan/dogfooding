@@ -41,6 +41,21 @@ const fmtGas = (g?: number) =>
         ? `${(g / 1e3).toFixed(1)}k`
         : `${g}`;
 
+// Compact gas: 701,569 → "701.6k", 1,400,000 → "1.4M", 512 → "512". Trailing zeros trimmed.
+const fmtGasC = (g?: number) =>
+  g == null
+    ? 'N/A'
+    : g >= 1e6
+      ? `${(g / 1e6).toFixed(2).replace(/\.?0+$/, '')}M`
+      : g >= 1e3
+        ? `${(g / 1e3).toFixed(1).replace(/\.0$/, '')}k`
+        : `${g}`;
+
+// Fee in AZT: ≥1 → 2dp ("2.36"); <1 → 2 sig figs ("0.21").
+const fmtAzt = (a: number) => (a >= 1 ? a.toFixed(2) : a.toPrecision(2));
+// Fee in USD: up to 4dp, trailing zeros trimmed ("$0.05", "$0.004").
+const fmtUsd = (u: number) => `$${parseFloat(u.toFixed(4))}`;
+
 const trunc = (h: string) => (h.length > 14 ? `${h.slice(0, 8)}…${h.slice(-4)}` : h);
 
 const fmtMs = (ms?: number) =>
@@ -171,55 +186,51 @@ export function ProvingModal({ open, title, phase, operations, txHashes, error, 
             <div key={`${op.label}-${i}`}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <SectionOpener label={op.label} />
-                {op.visibility === 'public' && (
-                  <span
-                    style={{
-                      fontFamily: F.mono,
-                      fontSize: 9,
-                      color: T.accent2,
-                      letterSpacing: '0.12em',
-                      border: `1px solid ${T.accent2}`,
-                      padding: '2px 6px',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    PUBLIC
-                  </span>
-                )}
-              </div>
-              {op.visibility === 'public' && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'baseline',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    margin: '6px 0 2px',
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: F.mono,
-                      fontSize: 9,
-                      color: T.stoneSoft,
-                      letterSpacing: '0.1em',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    AVM L2 gas
-                  </span>
+                {/* Fee headline — real gas cost in AZT (Fee Juice) + USDT charged via the FPC at
+                    1 AZT = $0.02. Undefined when the op fell back to default Fee Juice. */}
+                {op.feeAzt != null && (
                   <span
                     style={{
                       fontFamily: F.mono,
                       fontSize: 11,
-                      color: op.l2Gas == null ? T.stoneSoft : T.accent2,
+                      color: T.accent,
                       letterSpacing: '0.02em',
+                      whiteSpace: 'nowrap',
                     }}
                   >
-                    {fmtGas(op.l2Gas)}
+                    {fmtAzt(op.feeAzt)} AZT
+                    {op.feeUsd != null && `  ${fmtUsd(op.feeUsd)}`}
                   </span>
-                </div>
-              )}
+                )}
+              </div>
+              {/* One muted gas line: total L2 · total DA · the public (AVM) slice — so the AVM
+                  figure reads as a PART of L2, not a competing row. txL2Gas/txDaGas are the whole
+                  tx (the fee basis, incl. private side effects); l2Gas is the public/AVM portion
+                  (only set for public ops, else "no public"). */}
+              {(() => {
+                const total = op.txL2Gas != null;
+                const pub = op.l2Gas != null ? `${fmtGasC(op.l2Gas)} public` : 'no public';
+                const line = total
+                  ? `${fmtGasC(op.txL2Gas)} L2 · ${(op.txDaGas ?? 0).toLocaleString()} DA · ${pub}`
+                  : op.l2Gas != null
+                    ? `${fmtGasC(op.l2Gas)} L2 (public/AVM)`
+                    : null;
+                if (line == null) return null;
+                return (
+                  <div
+                    style={{
+                      margin: '5px 0 2px',
+                      fontFamily: F.mono,
+                      fontSize: 10,
+                      color: T.stoneSoft,
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    <span style={{ letterSpacing: '0.12em', textTransform: 'uppercase' }}>gas</span>
+                    &nbsp;&nbsp;{line}
+                  </div>
+                );
+              })()}
               {/* Subcircuits, indented under their top-level operation. */}
               <div
                 style={{
@@ -269,7 +280,7 @@ export function ProvingModal({ open, title, phase, operations, txHashes, error, 
                 textTransform: 'uppercase',
               }}
             >
-              Total AVM L2 gas
+              Total public L2 gas
             </span>
             <span
               style={{

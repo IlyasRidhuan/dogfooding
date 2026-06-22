@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Fr } from '@aztec/aztec.js/fields';
 import { T, F } from '@/tokens';
+import { fpcProfile, fpcSend } from '@/aztec/fpc/feePayment';
 import { Chrome, GhostBtn, ProvingModal, SectionOpener } from '@/components';
 import {
   DEFAULT_GRACE_SECS,
@@ -100,9 +101,9 @@ export function LenderLoanBookScreen() {
         {
           label: action === 'late' ? `Mark ${l.displayId} late` : `Mark ${l.displayId} defaulted`,
           visibility: 'public',
-          profile: () => call.profile({ ...PROFILE_OPTS, from: lender }),
+          profile: () => fpcProfile(call, lender, PROFILE_OPTS),
           estimateGas: () => publicGasOf(call),
-          send: () => call.send({ from: lender }),
+          send: () => fpcSend(call, lender),
         },
       ]);
       await refresh();

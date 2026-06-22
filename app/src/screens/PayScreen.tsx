@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Fr } from '@aztec/aztec.js/fields';
 import { T, F, type LoanStatus } from '@/tokens';
+import { fpcProfile, fpcSend } from '@/aztec/fpc/feePayment';
 import {
   Chrome,
   GhostBtn,
@@ -93,8 +94,8 @@ export function PayScreen() {
         {
           label: `Repay loan ${L.id}`,
           visibility: 'private', // consumes + re-issues the private LoanNote; vault pull via authwit
-          profile: () => repayCall.profile({ ...PROFILE_OPTS, from: borrower }),
-          send: () => repayCall.send({ from: borrower }),
+          profile: () => fpcProfile(repayCall, borrower, PROFILE_OPTS),
+          send: () => fpcSend(repayCall, borrower),
         },
       ]);
     } catch {

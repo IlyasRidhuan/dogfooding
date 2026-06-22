@@ -114,6 +114,10 @@ const aztecAliases = [
   { find: '@aztec/aztec.js/keys', replacement: path.join(YP, 'aztec.js/dest/api/keys.js') },
   { find: '@aztec/aztec.js/node', replacement: path.join(YP, 'aztec.js/dest/api/node.js') },
   { find: '@aztec/aztec.js/wallet', replacement: path.join(YP, 'aztec.js/dest/api/wallet.js') },
+  // FPC fee payment (pay tx fees in a token via the ported FPCMultiAsset — see aztec/fpc/feePayment.ts)
+  { find: '@aztec/aztec.js/fee', replacement: path.join(YP, 'aztec.js/dest/api/fee.js') },
+  { find: '@aztec/aztec.js/protocol', replacement: path.join(YP, 'aztec.js/dest/api/protocol.js') },
+  { find: '@aztec/stdlib/gas', replacement: path.join(YP, 'stdlib/dest/gas/index.js') },
   // @aztec/accounts/testing
   { find: '@aztec/accounts/testing', replacement: path.join(YP, 'accounts/dest/testing/index.js') },
   // @aztec/wallets/embedded (conditional export -> browser build)
@@ -163,7 +167,7 @@ export default defineConfig(({ mode }) => {
         // The @aztec/* packages are aliased to the local v5 build OUTSIDE this project root, and some
         // (e.g. standard-contracts) dynamically import artifact JSON at runtime. Vite's dev server
         // refuses to serve files outside the workspace unless they're explicitly allowed.
-        allow: [path.resolve(__dirname), AZ],
+        allow: [path.resolve(__dirname, '..'), AZ],
       },
     },
     optimizeDeps: {

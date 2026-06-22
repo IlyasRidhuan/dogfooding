@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
+import { fpcProfile, fpcSend } from '@/aztec/fpc/feePayment';
 import {
   Chrome,
   GhostBtn,
@@ -161,9 +162,9 @@ export function WithdrawScreen() {
         {
           label: 'Redeem from pool',
           visibility: 'public', // redeem_public_to_public runs in the AVM
-          profile: () => redeem.profile({ ...profileOpts, from: lender }),
+          profile: () => fpcProfile(redeem, lender, profileOpts),
           estimateGas: () => publicGasOf(redeem),
-          send: () => redeem.send({ from: lender }),
+          send: () => fpcSend(redeem, lender),
         },
       ]);
       // Mined by the time runProving resolves — re-read so the screen shows post-state.
