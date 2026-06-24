@@ -34,19 +34,6 @@ const CADENCE_OPTION_ITEMS = CADENCE_OPTIONS.map((c) => ({ value: c, label: c })
 const fmtCurrency = (n: number) =>
   n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function snapTerm(m: number): L1Term {
-  let best: L1Term = L1_TERM_OPTIONS[0];
-  let bestDist = Math.abs(m - best);
-  for (const opt of L1_TERM_OPTIONS) {
-    const d = Math.abs(m - opt);
-    if (d < bestDist) {
-      best = opt;
-      bestDist = d;
-    }
-  }
-  return best;
-}
-
 export function L1ClassicForm() {
   const nav = useNavigate();
   const { accounts, lending } = useAztec();
@@ -69,22 +56,21 @@ export function L1ClassicForm() {
     };
   }, [lending, accounts]);
 
-  /* If the user arrived from /borrow/tune holding a term value that's not in
-   * L1's narrow set (e.g. 3 or 36), snap it to the nearest L1 option so the
-   * dropdown's display matches state. */
-  useEffect(() => {
-    if (!L1_TERM_OPTIONS.includes(termMonths as L1Term)) {
-      updateLoanDraft({ termMonths: snapTerm(termMonths) });
-    }
-  }, [termMonths, updateLoanDraft]);
-
-  const displayTerm: L1Term = L1_TERM_OPTIONS.includes(termMonths as L1Term)
-    ? (termMonths as L1Term)
-    : snapTerm(termMonths);
+  // L1 shows its narrow term set, but must never silently rewrite a term carried in from
+  // /borrow/tune (e.g. 3 or 36). If the current term isn't one of L1's chips, surface it as an extra
+  // option so the dropdown reflects the real value (and the draw uses it) instead of snapping it.
+  const termOptions: { value: number; label: string }[] = L1_TERM_OPTIONS.includes(
+    termMonths as L1Term,
+  )
+    ? TERM_OPTION_ITEMS
+    : [
+        { value: termMonths, label: `${termMonths} ${termMonths === 1 ? 'month' : 'months'}` },
+        ...TERM_OPTION_ITEMS,
+      ];
 
   const quote = useMemo(
-    () => calcQuote(amount, displayTerm, cadence),
-    [amount, displayTerm, cadence]
+    () => calcQuote(amount, termMonths, cadence),
+    [amount, termMonths, cadence]
   );
 
   return (
@@ -141,9 +127,9 @@ export function L1ClassicForm() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               <SelectField
                 label="Term"
-                value={displayTerm}
+                value={termMonths}
                 onChange={(m) => updateLoanDraft({ termMonths: m })}
-                options={TERM_OPTION_ITEMS}
+                options={termOptions}
               />
               <SelectField
                 label="Repayment"
