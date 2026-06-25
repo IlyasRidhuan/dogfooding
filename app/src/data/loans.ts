@@ -100,10 +100,12 @@ export function toLoan(r: RawLoan): Loan {
   });
   const principal = Number(r.principal);
   const paymentsTotal = Number(sched.numberOfPayments);
-  // paid/remaining are principal-based (so paid + remaining = principal, matching the UI).
-  const paidAmount = Number(sched.principalPerRepayment) * r.paymentsMade;
-  const remaining = Math.max(0, principal - paidAmount);
   const settled = paymentsTotal > 0 && r.paymentsMade >= paymentsTotal;
+  // paid/remaining are principal-based (so paid + remaining = principal, matching the UI). Each
+  // non-final payment repays the floored share; the final one absorbs principal % payments (mirrors
+  // the contract), so a fully-settled loan reconciles to exactly `principal`.
+  const paidAmount = settled ? principal : Number(sched.principalPerRepayment) * r.paymentsMade;
+  const remaining = Math.max(0, principal - paidAmount);
   const nextDue = settled ? 0n : r.startTs + BigInt(r.paymentsMade + 1) * r.freqSecs;
   // The private note holds GOOD_STANDING / CURED / DEFAULT today (CURED = active again after a cure;
   // lateness currently lives only in the public map, overlaid by fetchActiveLoans). LATE is mapped

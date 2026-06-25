@@ -76,9 +76,9 @@ export function L3Confirm() {
     const freqSecs = SECS_PER_CADENCE[cadence];
     // duration = freq * periods  => duration % freq == 0 holds exactly.
     const durationSecs = freqSecs * periods;
-    // principal must be divisible by the number of payments.
-    let principal = BigInt(Math.round(quote.principal));
-    principal -= principal % periods;
+    // Drawn at the exact requested amount: the contract no longer requires principal to divide
+    // evenly across payments — its final installment absorbs the remainder (principal % payments).
+    const principal = BigInt(Math.round(quote.principal));
 
     const call = lending.methods.draw_down(borrower.address.toField(), {
       principal,

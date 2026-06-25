@@ -35,7 +35,6 @@ export function DashboardScreen() {
       cancelled = true;
     };
   }, [lending, accounts]);
-  const loans = realLoans && realLoans.length > 0 ? realLoans : ALL_LOANS;
 
   // Closed loans (paid-off): real repayment receipts only — no fixtures. Empty until the borrower
   // has settled a loan, in which case the section is omitted entirely.
@@ -53,8 +52,14 @@ export function DashboardScreen() {
     };
   }, [lending, accounts]);
 
+  // The seeded placeholder list shows only on a truly empty account. Once the borrower has any real
+  // loans — active OR settled — drop the fixtures: active ones render below, settled ones in the
+  // Closed loans section, and an all-paid-off borrower sees an empty active state, not fake loans.
+  const loans: Loan[] =
+    realLoans && realLoans.length > 0 ? realLoans : receipts.length > 0 ? [] : ALL_LOANS;
+
   // The featured ("Active loans") box shows whichever loan the user picks from the All loans list,
-  // defaulting to the first.
+  // defaulting to the first. Undefined when there are no active loans (all settled).
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = loans.find((l) => l.id === selectedId) ?? loans[0];
   // Active = not yet settled (excludes paid + defaulted).
@@ -74,6 +79,7 @@ export function DashboardScreen() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <SectionOpener label={`Active loans · ${activeCount}`} />
 
+            {selected ? (
             <div style={{ border: `1px solid ${T.text}`, padding: 18, background: T.cardBg }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <div>
@@ -124,6 +130,19 @@ export function DashboardScreen() {
                 <PrimaryBtn onClick={() => nav(`/loans/${selected.id}/pay`)}>Pay now</PrimaryBtn>
               </div>
             </div>
+            ) : (
+              <div style={{ border: `1px solid ${T.rule}`, padding: 22, background: T.cardBg }}>
+                <div style={{ fontFamily: F.serif, fontSize: 24, fontWeight: 300, color: T.text }}>
+                  No active loans
+                </div>
+                <div style={{ marginTop: 6, fontFamily: F.text, fontSize: 13, color: T.stone, lineHeight: 1.5 }}>
+                  You're all paid up — settled loans are listed below.
+                </div>
+                <div style={{ marginTop: 16 }}>
+                  <PrimaryBtn onClick={() => nav('/borrow')}>Borrow again</PrimaryBtn>
+                </div>
+              </div>
+            )}
           </div>
 
           <div style={{ border: `1px solid ${T.rule}`, padding: 18 }}>
@@ -173,6 +192,7 @@ export function DashboardScreen() {
           </div>
         </div>
 
+        {loans.length > 0 && (
         <div>
           <SectionOpener label="All loans" />
           <div style={{ display: 'flex', flexDirection: 'column', marginTop: 8 }}>
@@ -192,7 +212,7 @@ export function DashboardScreen() {
                     alignItems: 'center',
                     fontFamily: F.text,
                     cursor: 'pointer',
-                    background: l.id === selected.id ? T.statusBg : 'transparent',
+                    background: l.id === selected?.id ? T.statusBg : 'transparent',
                   }}
                 >
                   <span style={{ fontFamily: F.mono, fontSize: 11, color: T.stone }}>№{l.id}</span>
@@ -212,6 +232,7 @@ export function DashboardScreen() {
             })}
           </div>
         </div>
+        )}
 
         {receipts.length > 0 && (
           <div>
