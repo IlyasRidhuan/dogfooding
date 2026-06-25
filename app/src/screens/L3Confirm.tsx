@@ -5,7 +5,7 @@ import { Chrome, Diamond, GhostBtn, PrimaryBtn, ProvingModal, SectionOpener, Sol
 import { useApplicationState, type Cadence } from '@/state/ApplicationState';
 import { calcQuote, Quote } from '@/data/quote';
 import { activeLoanIdSet, fetchActiveLoans } from '@/data/loans';
-import { setLoanLabel } from '@/data/loanLabels';
+import { setLoanLabel } from '@/data/loanClientStore';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
 
@@ -76,9 +76,9 @@ export function L3Confirm() {
     const freqSecs = SECS_PER_CADENCE[cadence];
     // duration = freq * periods  => duration % freq == 0 holds exactly.
     const durationSecs = freqSecs * periods;
-    // principal must be divisible by the number of payments.
-    let principal = BigInt(Math.round(quote.principal));
-    principal -= principal % periods;
+    // Drawn at the exact requested amount: the contract no longer requires principal to divide
+    // evenly across payments — its final installment absorbs the remainder (principal % payments).
+    const principal = BigInt(Math.round(quote.principal));
 
     const call = lending.methods.draw_down(borrower.address.toField(), {
       principal,
@@ -95,7 +95,7 @@ export function L3Confirm() {
     setDrawNotice(drawn ? null : { tone: 'alert', text: 'No funds drawn — you have a defaulted loan.' });
 
     // Snapshot existing loan ids so we can identify the one this draw-down creates and remember its
-    // label (labels aren't stored on-chain — see loanLabels).
+    // label (labels aren't stored on-chain — see loanClientStore).
     const before = await activeLoanIdSet(lending, borrower.address).catch(() => new Set<string>());
     try {
       await runProving(`Drawing $${amount.toLocaleString()}`, [

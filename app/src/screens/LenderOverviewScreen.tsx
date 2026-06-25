@@ -12,29 +12,33 @@ import {
 } from '@/components';
 import { LENDER_POSITION, WALLET } from '@/data/fixtures';
 import { useAztec } from '@/aztec/AztecProvider';
+import { balanceOfPublic, fetchLenderPosition, fetchPoolStats } from '@/data/pool';
 import { YieldChart } from './YieldChart';
 
 
 export function LenderOverviewScreen() {
   const nav = useNavigate();
-  const { shares, vault, accounts } = useAztec();
+  const { token, shares, vault, accounts } = useAztec();
   const [shareBalance, setShareBalance] = useState<bigint | null>(null);
+  const [positionValue, setPositionValue] = useState<bigint | null>(null);
   const [sharePrice, setSharePrice] = useState<number | null>(null);
+  const [usdcBalance, setUsdcBalance] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     const owner = accounts.lender.address;
     (async () => {
       try {
-        const [balSim, priceSim] = await Promise.all([
-          shares.methods.balance_of_public(owner).simulate({ from: owner }),
-          // price/share = assets per share. convert_to_assets truncates, so scale
-          // by 1e6 and divide back out to recover ~6 digits of precision.
-          vault.methods.convert_to_assets(1_000_000n).simulate({ from: owner }),
+        const [position, stats, usdc] = await Promise.all([
+          fetchLenderPosition(vault, shares, owner),
+          fetchPoolStats(vault, shares, owner),
+          balanceOfPublic(token, owner),
         ]);
         if (cancelled) return;
-        setShareBalance(balSim.result as bigint);
-        setSharePrice(Number(priceSim.result as bigint) / 1_000_000);
+        setShareBalance(position.shares);
+        setPositionValue(position.value);
+        setSharePrice(stats.sharePrice);
+        setUsdcBalance(Number(usdc));
       } catch {
         /* leave fixtures in place */
       }
@@ -42,7 +46,7 @@ export function LenderOverviewScreen() {
     return () => {
       cancelled = true;
     };
-  }, [shares, vault, accounts]);
+  }, [token, shares, vault, accounts]);
 
   // Live public share balance once loaded; fall back to the fixture meanwhile.
   // Shares are whole units here (deposits aren't scaled by the token decimals).
@@ -50,6 +54,11 @@ export function LenderOverviewScreen() {
     shareBalance === null
       ? LENDER_POSITION.sharesOwned.toLocaleString()
       : Number(shareBalance).toLocaleString();
+
+  const positionValueLabel =
+    positionValue === null
+      ? LENDER_POSITION.positionValue.toLocaleString()
+      : Number(positionValue).toLocaleString();
 
   const currentSharePrice =
     sharePrice === null ? LENDER_POSITION.currentSharePrice : sharePrice;
@@ -117,7 +126,7 @@ export function LenderOverviewScreen() {
               {WALLET.lender}
             </span>
             <br />
-            <span style={{ color: T.text }}>${WALLET.lenderBalance.toLocaleString()} USDC available</span>
+            <span style={{ color: T.text }}>${(usdcBalance ?? WALLET.lenderBalance).toLocaleString()} USDC available</span>
           </div>
         </div>
 
@@ -156,7 +165,7 @@ export function LenderOverviewScreen() {
                   color: T.text,
                 }}
               >
-                ${LENDER_POSITION.positionValue.toLocaleString()}
+                ${positionValueLabel}
               </div>
             </div>
             <div>
@@ -249,7 +258,7 @@ export function LenderOverviewScreen() {
             </div>
             <div style={{ marginTop: 14, display: 'flex', gap: 8 }}>
               <PrimaryBtn onClick={() => nav('/pool/deposit')}>Deposit funds</PrimaryBtn>
-              <GhostBtn>Withdraw</GhostBtn>
+              <GhostBtn onClick={() => nav('/pool/withdraw')}>Withdraw</GhostBtn>
             </div>
           </div>
 

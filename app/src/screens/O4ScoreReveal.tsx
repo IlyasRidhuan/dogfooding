@@ -35,7 +35,8 @@ export function O4ScoreReveal() {
   const openCreditLine = async () => {
     const borrower = accounts.borrower;
     // We use the address as the ID for now, but it needs to be a zk-passport/reputation thing.
-    const call = lending.methods.open_credit_line(borrower.address);
+    // Store the offer shown above (sum of source weights * PT_VALUE) as the credit-line limit.
+    const call = lending.methods.open_credit_line(borrower.address, BigInt(limit));
     try {
       await runProving('Open credit line', [
         {

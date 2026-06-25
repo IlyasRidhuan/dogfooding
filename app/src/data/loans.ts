@@ -2,7 +2,7 @@
  *
  * Loans live as private `LoanNote`s; we read them via the contract's `get_active_loans` utility
  * getter (runs in the PXE over the wallet's discovered notes). The human label isn't
- * on-chain, so it's pulled from browser state (loanLabels) keyed by loan_id, and the derived
+ * on-chain, so it's pulled from browser state (loanClientStore) keyed by loan_id, and the derived
  * per-payment figures come from the JS mirror of `compute_schedule`.
  */
 
@@ -12,7 +12,7 @@ import { Fr } from '@aztec/aztec.js/fields';
 import type { LoanStatus } from '@/tokens';
 import type { Loan } from './types';
 import { computeSchedule } from './loanSchedule';
-import { getLoanLabel } from './loanLabels';
+import { getLoanLabel } from './loanClientStore';
 
 // 30-day "month", matching the app's cadence math (L3 SECS_PER_CADENCE.Monthly).
 const MONTH_SECS = 2_592_000;
@@ -100,10 +100,12 @@ export function toLoan(r: RawLoan): Loan {
   });
   const principal = Number(r.principal);
   const paymentsTotal = Number(sched.numberOfPayments);
-  // paid/remaining are principal-based (so paid + remaining = principal, matching the UI).
-  const paidAmount = Number(sched.principalPerRepayment) * r.paymentsMade;
-  const remaining = Math.max(0, principal - paidAmount);
   const settled = paymentsTotal > 0 && r.paymentsMade >= paymentsTotal;
+  // paid/remaining are principal-based (so paid + remaining = principal, matching the UI). Each
+  // non-final payment repays the floored share; the final one absorbs principal % payments (mirrors
+  // the contract), so a fully-settled loan reconciles to exactly `principal`.
+  const paidAmount = settled ? principal : Number(sched.principalPerRepayment) * r.paymentsMade;
+  const remaining = Math.max(0, principal - paidAmount);
   const nextDue = settled ? 0n : r.startTs + BigInt(r.paymentsMade + 1) * r.freqSecs;
   // The private note holds GOOD_STANDING / CURED / DEFAULT today (CURED = active again after a cure;
   // lateness currently lives only in the public map, overlaid by fetchActiveLoans). LATE is mapped
@@ -118,6 +120,7 @@ export function toLoan(r: RawLoan): Loan {
 
   return {
     id: displayId(r.loanIdHex),
+    loanIdHex: r.loanIdHex,
     label: getLoanLabel(r.loanIdHex) ?? 'Untitled loan',
     principal,
     remaining,
@@ -187,6 +190,27 @@ export async function fetchRawLoanByDisplayId(
   return notes.find((n) => displayId(n.loanIdHex) === id) ?? null;
 }
 
+// The borrower's credit line (private CreditLineNote), read via the get_credit_line getter.
+export interface CreditLine {
+  limit: bigint;
+  drawn: bigint;
+  available: bigint; // limit - drawn (floored at 0)
+  status: number; // CreditLineNote.status (1 = active, etc.)
+}
+
+/** The borrower's credit line, or null if none has been opened yet (no note to read). */
+export async function fetchCreditLine(lending: LendingContract, owner: AztecAddress): Promise<CreditLine | null> {
+  try {
+    const sim = await lending.methods.get_credit_line(owner).simulate({ from: owner });
+    const n = ((sim as { result?: unknown }).result ?? sim) as Record<string, unknown>;
+    const limit = toBig(n.limit);
+    const drawn = toBig(n.drawn);
+    return { limit, drawn, available: limit > drawn ? limit - drawn : 0n, status: Number(toBig(n.status)) };
+  } catch {
+    return null; // credit line not opened yet
+  }
+}
+
 // A RepaymentReceipt decoded from the contract (minted once, on full repayment).
 export interface RawReceipt {
   loanIdHex: string;
@@ -237,6 +261,8 @@ export async function fetchReceiptByDisplayId(
 
 // Summary for the completion screen, derived from a (closed-loan) repayment receipt.
 export interface CompletionSummary {
+  /** On-chain loan id (Fr hex) — keys client-side payment history for the diamonds. */
+  loanIdHex: string;
   label: string;
   paymentsTotal: number;
   totalPaid: number;
@@ -259,6 +285,7 @@ export function completionSummary(r: RawReceipt): CompletionSummary {
   const n = Number(sched.numberOfPayments);
   const last = Number(sched.totalOwed - sched.repaymentAmount * BigInt(Math.max(0, n - 1)));
   return {
+    loanIdHex: r.loanIdHex,
     label: getLoanLabel(r.loanIdHex) ?? 'Untitled loan',
     paymentsTotal: n,
     totalPaid: Number(r.totalRepaid),

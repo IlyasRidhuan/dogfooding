@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { T, F } from '@/tokens';
 import {
@@ -16,6 +16,8 @@ import {
   type Cadence,
 } from '@/state/ApplicationState';
 import { calcQuote } from '@/data/quote';
+import { fetchCreditLine, type CreditLine } from '@/data/loans';
+import { useAztec } from '@/aztec/AztecProvider';
 
 /* L1 exposes a deliberately narrow set of terms — for the "classic form"
  * three-option presentation. The richer set lives on /borrow/tune. */
@@ -32,40 +34,43 @@ const CADENCE_OPTION_ITEMS = CADENCE_OPTIONS.map((c) => ({ value: c, label: c })
 const fmtCurrency = (n: number) =>
   n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function snapTerm(m: number): L1Term {
-  let best: L1Term = L1_TERM_OPTIONS[0];
-  let bestDist = Math.abs(m - best);
-  for (const opt of L1_TERM_OPTIONS) {
-    const d = Math.abs(m - opt);
-    if (d < bestDist) {
-      best = opt;
-      bestDist = d;
-    }
-  }
-  return best;
-}
-
 export function L1ClassicForm() {
   const nav = useNavigate();
+  const { accounts, lending } = useAztec();
   const { loanDraft, updateLoanDraft } = useApplicationState();
   const { amount, termMonths, cadence, name } = loanDraft;
 
-  /* If the user arrived from /borrow/tune holding a term value that's not in
-   * L1's narrow set (e.g. 3 or 36), snap it to the nearest L1 option so the
-   * dropdown's display matches state. */
+  // The borrower's real on-chain credit line (null while loading / on error /
+  // if they haven't opened one yet -> show nothing rather than invent a number).
+  const [creditLine, setCreditLine] = useState<CreditLine | null>(null);
   useEffect(() => {
-    if (!L1_TERM_OPTIONS.includes(termMonths as L1Term)) {
-      updateLoanDraft({ termMonths: snapTerm(termMonths) });
-    }
-  }, [termMonths, updateLoanDraft]);
+    let cancelled = false;
+    fetchCreditLine(lending, accounts.borrower.address)
+      .then((cl) => !cancelled && setCreditLine(cl))
+      .catch((e) => {
+        console.warn('[borrow] failed to read credit line:', (e as Error).message);
+        if (!cancelled) setCreditLine(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lending, accounts]);
 
-  const displayTerm: L1Term = L1_TERM_OPTIONS.includes(termMonths as L1Term)
-    ? (termMonths as L1Term)
-    : snapTerm(termMonths);
+  // L1 shows its narrow term set, but must never silently rewrite a term carried in from
+  // /borrow/tune (e.g. 3 or 36). If the current term isn't one of L1's chips, surface it as an extra
+  // option so the dropdown reflects the real value (and the draw uses it) instead of snapping it.
+  const termOptions: { value: number; label: string }[] = L1_TERM_OPTIONS.includes(
+    termMonths as L1Term,
+  )
+    ? TERM_OPTION_ITEMS
+    : [
+        { value: termMonths, label: `${termMonths} ${termMonths === 1 ? 'month' : 'months'}` },
+        ...TERM_OPTION_ITEMS,
+      ];
 
   const quote = useMemo(
-    () => calcQuote(amount, displayTerm, cadence),
-    [amount, displayTerm, cadence]
+    () => calcQuote(amount, termMonths, cadence),
+    [amount, termMonths, cadence]
   );
 
   return (
@@ -105,12 +110,26 @@ export function L1ClassicForm() {
               placeholder="0"
             />
 
+            {creditLine && (
+              <span
+                style={{
+                  fontFamily: F.mono,
+                  fontSize: 11,
+                  color: T.stone,
+                  letterSpacing: '0.06em',
+                  marginTop: -10,
+                }}
+              >
+                Available to borrow: ${Number(creditLine.available).toLocaleString()}
+              </span>
+            )}
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
               <SelectField
                 label="Term"
-                value={displayTerm}
+                value={termMonths}
                 onChange={(m) => updateLoanDraft({ termMonths: m })}
-                options={TERM_OPTION_ITEMS}
+                options={termOptions}
               />
               <SelectField
                 label="Repayment"

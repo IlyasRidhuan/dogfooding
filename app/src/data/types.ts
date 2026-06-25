@@ -6,6 +6,9 @@ export type { LoanStatus };
 
 export interface Loan {
   id: string;
+  /** On-chain loan id (Fr hex), when read from the contract — keys client-side stores (labels,
+   *  payment history). Absent on seeded fixtures. */
+  loanIdHex?: string;
   label: string;
   principal: number;
   remaining: number;

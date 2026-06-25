@@ -34,7 +34,7 @@ import { DateProvider } from '@aztec/foundation/timer';
 import { EmbeddedWallet } from '@aztec/wallets/embedded';
 import { getInitialTestAccountsData } from '@aztec/accounts/testing';
 import { LendingContract, LendingContractArtifact } from '../src/aztec/artifacts/Lending';
-import { displayId, fetchLoanNotes, fetchLoanStatus, LoanStatusCode, markDefault, markLoanLate } from '../src/data/loans';
+import { displayId, fetchLoanNotes, fetchLoanStatus, LoanStatusCode, markDefault, markLoanLate, type RawLoan } from '../src/data/loans';
 
 const NODE_URL = process.env.AZTEC_NODE_URL ?? 'http://localhost:8080';
 const L1_RPC_URL = process.env.L1_RPC_URL ?? 'http://localhost:8545';
@@ -49,6 +49,44 @@ const argv = process.argv.slice(2);
 const doMark = argv.includes('--mark');
 const dayArg = argv.find((a) => !a.startsWith('--'));
 const days = Number(dayArg ?? 40);
+const waitASecond = () => new Promise((r) => setTimeout(r, 1000));
+
+/**
+ * Warp the sandbox chain forward by `slots` and leave it in a state the PXE can actually sync against.
+ *
+ * "Just" advancing time is deceptively involved. Warping past MAX_TX_LIFETIME (1 day) instantly ages
+ * every existing private log, and the PXE note-discovery (tagging) sync requires `aged <= finalized`
+ * index — so the proven+finalized tip must already cover the newest log-bearing block, or
+ * get_active_loans throws "Highest aged index must not exceed highest finalized index". `finalized`
+ * tracks the node's L1-finality view, which advances by L1 block DEPTH (not time), so the warp alone
+ * never moves it. This encapsulates the prove -> warp -> finalize -> re-anchor sequence that makes the
+ * warped chain readable.
+ */
+async function warpChainForward(rollup: RollupCheatCodes, eth: EthCheatCodes, slots: number) {
+  const debug = createAztecNodeDebugClient(NODE_URL);
+  const tips = await node.getL2Tips();
+  let [proven, finalized, proposed, checkpointed] = [Number(tips.proven.block.number), Number(tips.finalized.block.number), Number(tips.proposed.number), Number(tips.checkpointed.block.number)];
+  // Seal any pending log blocks into a checkpoint, then prove up to the tip.
+  if (proposed > checkpointed) await debug.mineBlock();
+  if (proposed > proven) await rollup.markAsProven();
+  // Warp L2 time forward.
+  await rollup.advanceSlots(slots);
+  // Seal again (so tx anchors aren't ~1 day behind with new tagging indices).
+  await debug.mineBlock();
+  await rollup.markAsProven();
+  // Wait until the blocks stop advancing.
+  proven = Number((await node.getL2Tips()).proven.block.number);
+  finalized = Number((await node.getL2Tips()).finalized.block.number);
+  // Reduce block interval so L1 blocks don't advance time s.t. tx anchors get too behind
+  // after the advancing loop.
+  await eth.setBlockInterval(1);
+  let advancing = proven > finalized;
+  while (advancing) {
+    await eth.mine(48).then(async () => await waitASecond());
+    finalized = Number((await node.getL2Tips()).finalized.block.number);
+    advancing = proven > finalized;
+  }
+}
 
 async function main() {
   if (!Number.isFinite(days) || days < 0) throw new Error(`bad days arg: "${dayArg}"`);
@@ -64,13 +102,7 @@ async function main() {
   if (slots > 0) {
     const tsBefore = await eth.lastBlockTimestamp();
     console.log(`advancing ${slots} slot(s) of ${slotDuration}s (~${days}d) from L1 ts ${tsBefore} ...`);
-    // Prevents rolling back
-    await rollup.markAsProven();
-    await rollup.advanceSlots(slots);
-    // Produce an L2 block AT the new time. Without it the latest block — and therefore any tx's
-    // anchor — stays ~MAX_TX_LIFETIME (1 day) behind the warped chain time, so the node rejects every
-    // tx as expired ("Invalid expiration timestamp"). advanceSlots leaves us on the fresh slot it needs.
-    await createAztecNodeDebugClient(NODE_URL).mineBlock();
+    await warpChainForward(rollup, eth, slots);
     const tsAfter = await eth.lastBlockTimestamp();
     console.log(`done: +${tsAfter - tsBefore}s (~${((tsAfter - tsBefore) / 86_400).toFixed(1)}d), L2 block mined`);
   }
@@ -113,11 +145,13 @@ async function markLoans(eth: EthCheatCodes) {
   const lending = LendingContract.at(addr, wallet);
 
   const now = BigInt(nowSec);
-  // Note discovery on a fresh sync can lag; retry until the borrower's loans show up.
-  let loans = await fetchLoanNotes(lending, borrower.address);
-  for (let i = 0; loans.length === 0 && i < 8; i++) {
-    await new Promise((r) => setTimeout(r, 1000));
-    loans = await fetchLoanNotes(lending, borrower.address);
+
+  let loans: RawLoan[] = [];
+  for (let i = 0; loans.length === 0 && i < 12; i++) {
+    // Give it a second...
+    await waitASecond();
+    // Note discovery on a fresh sync can lag/error so retry on BOTH empty results and errors until the borrower's loans show up.
+    loans = await fetchLoanNotes(lending, borrower.address).catch(() => [] as RawLoan[]);
   }
   console.log(`\nsweeping ${loans.length} active loan(s) at chain ts ${now}:`);
 

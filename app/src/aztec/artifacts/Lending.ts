@@ -128,6 +128,9 @@ vault_contract: {
     /** get_active_loans(owner: struct) */
     get_active_loans: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** get_credit_line(owner: struct) */
+    get_credit_line: ((owner: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** get_loan_status(loan_id: field) */
     get_loan_status: ((loan_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
@@ -143,8 +146,8 @@ vault_contract: {
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** open_credit_line(owner_id: field) */
-    open_credit_line: ((owner_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** open_credit_line(owner_id: field, limit: integer) */
+    open_credit_line: ((owner_id: FieldLike, limit: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** public_dispatch(selector: field) */
     public_dispatch: ((selector: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

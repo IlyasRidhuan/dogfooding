@@ -12,6 +12,7 @@ import {
   StatusBadge,
 } from '@/components';
 import { completionSummary, fetchReceiptByDisplayId, type CompletionSummary } from '@/data/loans';
+import { getLatePayments } from '@/data/loanClientStore';
 import { useAztec } from '@/aztec/AztecProvider';
 
 const fmtUsd = (n: number) =>
@@ -162,7 +163,7 @@ export function P3LoanComplete() {
                 progress
               </div>
               <div style={{ marginTop: 6 }}>
-                <ProgressDiamonds total={paymentsTotal} paid={paymentsTotal} />
+                <ProgressDiamonds total={paymentsTotal} paid={paymentsTotal} lateIndices={getLatePayments(summary?.loanIdHex)} />
               </div>
             </div>
             <Stat label="paid" value={`$${Math.round(totalPaid).toLocaleString()}`} sub={`${paymentsTotal} of ${paymentsTotal}`} />

@@ -75,7 +75,7 @@ pub contract Lending {
     global CREDIT_DEFAULT: u8 = 2;
     global CREDIT_INACTIVE: u8 = 3;
 
-    #[derive(Eq, Packable)]
+    #[derive(Eq, Packable, Serialize, Deserialize)]
     #[note]
     pub struct CreditLineNote {
         owner_id: Field,
@@ -195,12 +195,11 @@ pub contract Lending {
         // NOTE: pool write-down deliberately omitted for now (we're only identifying the default).
     }
 
+    // TODO: Credit line limit should be derived from reputation
     #[external("private")]
-    fn open_credit_line(owner_id: Field) {
+    fn open_credit_line(owner_id: Field, /* TEMP FOR APP: */limit: u128) {
         // TODO: Authenticate owner_id
         let owner = self.msg_sender();
-        // TODO: Credit line limit should be derived from reputation
-        let limit = 1000000000;
         let initial_note =
             CreditLineNote { owner_id, limit, drawn: 0, loan_count: 0, status: CREDIT_ACTIVE };
         self.storage.credit_lines.at(owner).initialize(initial_note).deliver(
@@ -311,6 +310,12 @@ pub contract Lending {
 
         // TODO(MW): returning true = successful draw just for easier app err messages, can remove
         !*any_defaulted
+    }
+
+    // TODO(MW): Ugly
+    struct Payment {
+        total_amount_paid: u128,
+        principal_paid: u128,
     }
 
     #[external("private")]
@@ -430,8 +435,15 @@ pub contract Lending {
                 // Ensure that if receipt_status == CURED, bump less
 
                 // The amount to pay to finalise the loan is subtle, needs to absorb any dust remainder
-                schedule.total_owed
-                    - schedule.repayment_amount * (note.current_payment_count as u128)
+                Payment {
+                    total_amount_paid: schedule.total_owed
+                        - schedule.repayment_amount * (note.current_payment_count as u128),
+                    // principal_per_repayment = loan_terms.principal / (number_of_payments as u128)
+                    // => we have a floored division and may have a remainder of principal % number_of_payments to
+                    // pay off alongside interest dust.
+                    principal_paid: note.loan_terms.principal
+                        - note.current_payment_count as u128 * schedule.principal_per_repayment,
+                }
             } else {
                 let loan_status = if (current_status == LATE) {
                     CURED
@@ -451,15 +463,18 @@ pub contract Lending {
                 );
                 let next_due = compute_current_due(note) + note.loan_terms.payment_freq_in_secs;
                 self.enqueue_self.update_loan_status(loan_id, next_due, false);
-                schedule.repayment_amount
+                Payment {
+                    total_amount_paid: schedule.repayment_amount,
+                    principal_paid: schedule.principal_per_repayment,
+                }
             };
 
             // Record the repayment in the vault
             let vault_addr = self.storage.vault_contract.read();
             self.call(Vault::at(vault_addr).record_repayment(
                 owner,
-                amount_paid,
-                schedule.principal_per_repayment,
+                amount_paid.total_amount_paid,
+                amount_paid.principal_paid,
                 nonce,
             ));
         }
@@ -481,6 +496,12 @@ pub contract Lending {
         owner: AztecAddress,
     ) -> BoundedVec<RepaymentReceipt, MAX_NOTES_PER_PAGE> {
         self.storage.repayment_receipts.at(owner).view_notes(NoteViewerOptions::new())
+    }
+
+    /// Read the caller's credit line off-chain, via the PXE's discovered notes (utility, not a tx).
+    #[external("utility")]
+    unconstrained fn get_credit_line(owner: AztecAddress) -> CreditLineNote {
+        self.storage.credit_lines.at(owner).view_note()
     }
 
     /// TEMP: for initial default flow. Read the temp leaky public loan status by id.
@@ -544,10 +565,6 @@ pub contract Lending {
         let number_of_payments: u32 =
             (loan_terms.loan_duration_in_secs / loan_terms.payment_freq_in_secs) as u32;
         assert(number_of_payments > 0, "loan duration shorter than one payment period");
-        assert(
-            loan_terms.principal % (number_of_payments as u128) == 0,
-            "principal not divisible by payments",
-        );
         // loan_duration_in_years = loan_terms.loan_duration_in_secs / SECS_PER_YEAR
         // Interest = principal * apr_in_bps / 10_000 * loan_duration_in_years
         // Because of integer truncation issues we re-formulate into single equation (still an issue for large principals)
@@ -560,6 +577,7 @@ pub contract Lending {
             number_of_payments,
             total_owed,
             repayment_amount: total_owed / (number_of_payments as u128),
+            // Floored. Any remainder absorbed in repay()'s final payment.
             principal_per_repayment: loan_terms.principal / (number_of_payments as u128),
         }
     }
