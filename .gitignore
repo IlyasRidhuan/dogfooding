@@ -19,6 +19,14 @@ build/
 # (generated TS artifacts in app/src/aztec/artifacts ARE committed — not ignored)
 target/
 out/
+# Contract Nargo.toml are generated from Nargo.toml.template by scripts/configure-nargo.sh
+# (they embed a machine-specific aztec-packages path). The .template files are source.
+contracts/reputation/Nargo.toml
+contracts/credit_agency/Nargo.toml
+contracts/lending_pool/token_contract/Nargo.toml
+contracts/lending_pool/vault_contract/Nargo.toml
+contracts/lending_pool/lending_contract/Nargo.toml
+aztec-fpc/contracts/fpc/Nargo.toml
 # Prover inputs are generated from the attestor witness (tls_attestor.ts) — not source.
 Prover.toml
 # `aztec codegen` incremental cache (artifact-hash memo) — regenerated, not source.

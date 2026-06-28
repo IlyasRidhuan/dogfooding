@@ -10,9 +10,10 @@ else was deleted. This was cloned, ported to our local-v5 toolchain, then trimme
 ## Contents
 
 - `contracts/fpc/` — the `FPCMultiAsset` Noir contract (private `fee_entrypoint` only; cold-start /
-  bridge deferred). Deps point at the local-v5 monorepo + the app's own `Token` (absolute paths in
-  `contracts/fpc/Nargo.toml`). Compile from here:
-  `~/.aztec/versions/local-v5/bin/aztec compile --workspace`.
+  bridge deferred). Deps point at the local-v5 monorepo + the app's own `Token`. The aztec-packages
+  path is **not** hard-coded: edit `contracts/fpc/Nargo.toml.template` and generate `Nargo.toml` with
+  the repo-root `scripts/configure-nargo.sh` (see the top-level README → *Configure dependency paths*).
+  Compile from here: `~/.aztec/versions/local-v5/bin/aztec compile --workspace`.
 - `target/fpc-FPCMultiAsset.json` — compiled artifact; the app's binding
   (`app/src/aztec/artifacts/FPCMultiAsset.ts`) imports it.
 - `v5/` — the operator-side helpers, all **folded into the app backend** (`app/server/backend.ts`).

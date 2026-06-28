@@ -30,6 +30,29 @@ Noir package, wired via path dependencies in the workspace.
 - Node 20+ and the [Aztec toolchain](https://docs.aztec.network) (`aztec`,
   `aztec-nargo`) at **v4.3.0** — must match the app's `@aztec/*` deps.
 - A running sandbox: `aztec start --sandbox` (defaults to `http://localhost:8080`).
+- A local **aztec-packages** checkout (the contracts depend on `aztec-nr` and
+  `barretenberg/noir` by path — see [Configure dependency paths](#configure-dependency-paths)).
+
+## Configure dependency paths
+
+The Noir contracts depend on `aztec-nr` and `barretenberg/noir` from a local
+aztec-packages checkout. Rather than hard-code an absolute path, the committed
+files are `Nargo.toml.template` (with a `{{AZTEC_PACKAGES}}` placeholder); the real
+`Nargo.toml` are **generated** and gitignored, so everyone points at their own build.
+
+Run once after cloning (and again whenever you move your aztec-packages checkout):
+
+```bash
+# the path is the ROOT of your aztec-packages checkout — the dir containing
+# noir-projects/aztec-nr and barretenberg/noir
+AZTEC_PACKAGES_PATH=~/Code/aztec-packages ./scripts/configure-nargo.sh
+# or pass it positionally:
+./scripts/configure-nargo.sh ~/Code/aztec-packages
+```
+
+This regenerates every contract `Nargo.toml` from its `.template`. Edit dependencies
+in the `.template` files, not the generated `Nargo.toml` (your edits would be
+overwritten on the next run and aren't tracked by git).
 
 ## Contracts
 

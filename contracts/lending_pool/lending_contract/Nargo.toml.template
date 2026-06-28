@@ -1,0 +1,8 @@
+[package]
+name = "lending_contract"
+type = "contract"
+
+[dependencies]
+aztec = { path = "{{AZTEC_PACKAGES}}/noir-projects/aztec-nr/aztec" }
+vault_contract = {path= "../vault_contract"}
+credit_agency_contract = { path = "../../credit_agency" }

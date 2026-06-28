@@ -1,0 +1,9 @@
+[package]
+name = "token_contract"
+type = "contract"
+
+[dependencies]
+aztec = { path = "{{AZTEC_PACKAGES}}/noir-projects/aztec-nr/aztec" }
+uint_note = { path = "{{AZTEC_PACKAGES}}/noir-projects/aztec-nr/uint-note" }
+balance_set = { path = "{{AZTEC_PACKAGES}}/noir-projects/aztec-nr/balance-set" }
+compressed_string = { path = "{{AZTEC_PACKAGES}}/noir-projects/aztec-nr/compressed-string" }

@@ -1,7 +1,0 @@
-[package]
-name = "credit_agency_contract"
-type = "contract"
-
-[dependencies]
-aztec = { path = "/Users/ilyas/Code/dogfooding/aztec-packages-private/noir-projects/aztec-nr/aztec" }
-reputation_contract = { path = "../reputation" }

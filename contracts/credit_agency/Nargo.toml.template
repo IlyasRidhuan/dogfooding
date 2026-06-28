@@ -1,0 +1,7 @@
+[package]
+name = "credit_agency_contract"
+type = "contract"
+
+[dependencies]
+aztec = { path = "{{AZTEC_PACKAGES}}/noir-projects/aztec-nr/aztec" }
+reputation_contract = { path = "../reputation" }

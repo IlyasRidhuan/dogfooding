@@ -1,6 +1,7 @@
 # Trimmed v5 port of NethermindEth/aztec-fpc — only the FPC contract is kept; it pays L2 tx fees in
-# the lending app's own v5 Token. Compiled against the local-v5 toolchain (see contracts/fpc/Nargo.toml
-# for the absolute dep paths). The rest of the upstream repo (vendored token, services, sdk, docs,
+# the lending app's own v5 Token. Compiled against the local-v5 toolchain; the aztec-packages dep path
+# is generated from contracts/fpc/Nargo.toml.template by scripts/configure-nargo.sh (see README.md).
+# The rest of the upstream repo (vendored token, services, sdk, docs,
 # faucet/noop/token_bridge, cold-start) was removed — see README.md.
 [workspace]
 members = ["contracts/fpc"]
