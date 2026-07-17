@@ -117,6 +117,7 @@ const aztecAliases = [
   // FPC fee payment (pay tx fees in a token via the ported FPCMultiAsset — see aztec/fpc/feePayment.ts)
   { find: '@aztec/aztec.js/fee', replacement: path.join(YP, 'aztec.js/dest/api/fee.js') },
   { find: '@aztec/aztec.js/protocol', replacement: path.join(YP, 'aztec.js/dest/api/protocol.js') },
+  { find: '@aztec/aztec.js/tx', replacement: path.join(YP, 'aztec.js/dest/api/tx.js') },
   { find: '@aztec/stdlib/gas', replacement: path.join(YP, 'stdlib/dest/gas/index.js') },
   // @aztec/accounts/testing
   { find: '@aztec/accounts/testing', replacement: path.join(YP, 'accounts/dest/testing/index.js') },

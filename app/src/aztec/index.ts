@@ -22,6 +22,7 @@ import { LendingContract } from './artifacts/Lending';
 import { VaultContract } from './artifacts/Vault';
 import { ReputationContract } from './artifacts/Reputation';
 import { CreditAgencyContract } from './artifacts/CreditAgency';
+import { StorageProofContract } from './artifacts/StorageProof';
 import { Fr } from '@aztec/aztec.js/fields';
 import { SetPublicAuthwitContractInteraction } from '@aztec/aztec.js/authorization';
 import { AZTEC_NODE_URL } from './config';
@@ -40,13 +41,15 @@ export interface AztecEnv {
   lending: LendingContract;
   reputation: ReputationContract;
   creditAgency: CreditAgencyContract;
+  // Morpho borrower loan-position proof (recursively verifies the client storage proof + public account proof).
+  storageProof: StorageProofContract;
 }
 
 // Namespaces the localStorage entry holding the deployed contract addresses. Bump the version suffix
 // whenever a contract change makes a cached address stale (new ABI, bytecode, or authorized tier root),
 // which forces clients to drop the stale cache and deploy fresh. The current deployed tier root is
 // tierTree.root, set once at deploy via set_tier_root.
-const ADDRESS_CACHE_KEY = 'unrugd.addresses.v6';
+const ADDRESS_CACHE_KEY = 'unrugd.addresses.v7';
 
 interface CachedAddresses {
   token: string;
@@ -55,6 +58,7 @@ interface CachedAddresses {
   lending: string;
   reputation: string;
   creditAgency: string;
+  storageProof: string;
 }
 
 function loadCachedAddresses(): CachedAddresses | null {
@@ -113,12 +117,16 @@ async function bootstrapAztec(): Promise<AztecEnv> {
         AztecAddress.fromString(cached.creditAgency),
         wallet,
       );
+      const storageProof = StorageProofContract.at(
+        AztecAddress.fromString(cached.storageProof),
+        wallet,
+      );
       // Validity probe — a cheap public view. Throws if the sandbox restarted and these contracts no
       // longer exist, OR if the cached deploy predates a contract change, in which case we redeploy.
       // Probing a RECENTLY-ADDED method (total_value_of_loans) means an older cached vault — which also
       // implies stale lending bytecode — fails here and triggers a fresh redeploy without a cache bump.
       await vault.methods.total_value_of_loans().simulate({ from });
-      return { wallet, accounts, token, shares, vault, lending, reputation, creditAgency };
+      return { wallet, accounts, token, shares, vault, lending, reputation, creditAgency, storageProof };
     } catch {
       clearCachedAddresses();
     }
@@ -224,6 +232,10 @@ async function bootstrapAztec(): Promise<AztecEnv> {
     .deposit_public_to_public(admin.address, admin.address, seedAmount, seedNonce)
     .send({ from: admin.address });
 
+  // StorageProof: borrower's Morpho loan-position proof. No constructor args; no wiring to the pool —
+  // it just recursively verifies the client storage proof + runs the public account proof.
+  const { contract: storageProof } = await StorageProofContract.deploy(wallet).send({ from });
+
   saveCachedAddresses({
     token: token.address.toString(),
     shares: shares.address.toString(),
@@ -231,9 +243,10 @@ async function bootstrapAztec(): Promise<AztecEnv> {
     lending: lending.address.toString(),
     reputation: reputation.address.toString(),
     creditAgency: creditAgency.address.toString(),
+    storageProof: storageProof.address.toString(),
   });
 
-  return { wallet, accounts, token, shares, vault, lending, reputation, creditAgency };
+  return { wallet, accounts, token, shares, vault, lending, reputation, creditAgency, storageProof };
 }
 
 /* Memoise so a remount / React StrictMode double-invoke doesn't boot twice. */

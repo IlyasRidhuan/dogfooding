@@ -1,0 +1,19 @@
+{
+  "name": "morpho-proofs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Fetch an Ethereum-mainnet Morpho storage proof and emit the Noir capsule JSON for the Aztec StorageProof contract",
+  "scripts": {
+    "prove": "tsx prove.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "viem": "^2.38.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.1",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

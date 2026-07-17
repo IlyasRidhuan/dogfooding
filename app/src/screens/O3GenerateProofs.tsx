@@ -13,6 +13,7 @@ import {
   type ProveTimes,
   ProvingModal,
   Solid,
+  StorageProofInfoModal,
   Stepper,
   StepFooter,
 } from '@/components';
@@ -30,6 +31,7 @@ import {
   type ProveStage,
 } from '@/data/proveCiphertext';
 import { saveBankAttestation, loadBankAttestation } from '@/data/proofStore';
+import { loadStorageProofArgs, buildStorageProofCapsules } from '@/data/storageProofContract';
 import { useApplicationState } from '@/state/ApplicationState';
 import { useAztec } from '@/aztec/AztecProvider';
 import { useProvingFlow } from '@/aztec/useProvingFlow';
@@ -81,7 +83,7 @@ export function O3GenerateProofs() {
     setBankProof,
   } = useApplicationState();
 
-  const { reputation, creditAgency, accounts } = useAztec();
+  const { reputation, creditAgency, accounts, storageProof } = useAztec();
 
   // The composite credit score from the picked sources (FICO band). Recorded in the agency on
   // "Continue" so the next screen's open_credit_line can verify it.
@@ -106,6 +108,11 @@ export function O3GenerateProofs() {
     proving.phase === 'simulating' ||
     proving.phase === 'proving' ||
     proveProgress?.phase === 'proving';
+  // On-chain row (Morpho borrower loan): the "Generate proof" button opens an info modal; "Accept"
+  // there marks it accepted (no tx). The actual storage_proof tx (private storage path + enqueued
+  // public account proof) runs as an op inside "Continue when ready".
+  const [loanAccepted, setLoanAccepted] = useState(false);
+  const [loanInfoOpen, setLoanInfoOpen] = useState(false);
   // zkPassport personhood (identity row): Connect → modal (scan → client-side verify, no on-chain tx).
   const [showZk, setShowZk] = useState(false);
   const [personhoodVerified, setPersonhoodVerified] = useState(false);
@@ -314,6 +321,23 @@ export function O3GenerateProofs() {
       });
     }
 
+    // On-chain Morpho loan: if accepted (via the info modal), prove it here — ONE storage_proof tx
+    // where the contract verifies the storage path privately (recursive, via the precomputed capsules)
+    // and enqueues the public account_proof.
+    if (loanAccepted) {
+      const { ethAddress, slotKey, slotContents, root } = loadStorageProofArgs();
+      const capsules = buildStorageProofCapsules(storageProof.address);
+      const loanCall = storageProof.methods
+        .storage_proof(ethAddress, slotKey, slotContents, root)
+        .with({ capsules });
+      ops.push({
+        label: 'Loan position · storage + account proof',
+        visibility: 'private' as const, // private storage path + enqueued public account_proof
+        profile: () => fpcProfile(loanCall, borrower.address, SUBMIT_PROFILE_OPTS),
+        send: () => fpcSend(loanCall, borrower.address),
+      });
+    }
+
     submittingRef.current = true;
     try {
       await runProving('Finalising your credit score', ops);
@@ -340,7 +364,13 @@ export function O3GenerateProofs() {
 
   // The bank row counts as "ready" only once connected (it gates on the Plaid Link below).
   const done = rows.filter((r) =>
-    r.key === 'bank' ? bankProof !== null : r.key === 'identity' ? personhoodVerified : r.status === 'ready',
+    r.key === 'bank'
+      ? bankProof !== null
+      : r.key === 'identity'
+        ? personhoodVerified
+        : r.key === 'onchain'
+          ? loanAccepted
+          : r.status === 'ready',
   ).length;
   return (
     <Chrome tab="UNRUGD — generate proofs" url="unrugd.xyz/apply/proofs" navActive="borrow">
@@ -391,12 +421,15 @@ export function O3GenerateProofs() {
           {rows.map((r) => {
             const isBank = r.key === 'bank';
             const isIdentity = r.key === 'identity';
+            const isOnchain = r.key === 'onchain';
             const bankConnected = isBank && bankSessionId !== null;
             const highlight = isBank
               ? bankProof !== null
               : isIdentity
                 ? personhoodVerified
-                : r.status === 'ready';
+                : isOnchain
+                  ? loanAccepted
+                  : r.status === 'ready';
             const readyBadge = (
               <span
                 style={{
@@ -448,6 +481,8 @@ export function O3GenerateProofs() {
                     bankProof ? 'proof ready' : bankConnected ? 'connected via Plaid' : 'connect your bank'
                   ) : isIdentity ? (
                     personhoodVerified ? 'personhood verified' : 'scan your passport'
+                  ) : isOnchain ? (
+                    loanAccepted ? 'loan accepted · proven on submit' : 'prove your Morpho loan'
                   ) : r.status === 'running' ? (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                       <span
@@ -499,6 +534,17 @@ export function O3GenerateProofs() {
                         style={{ padding: '6px 12px', fontSize: 11, whiteSpace: 'nowrap' }}
                       >
                         Connect ZKPassport
+                      </GhostBtn>
+                    )
+                  ) : isOnchain ? (
+                    loanAccepted ? (
+                      readyBadge
+                    ) : (
+                      <GhostBtn
+                        onClick={() => setLoanInfoOpen(true)}
+                        style={{ padding: '6px 12px', fontSize: 11, whiteSpace: 'nowrap' }}
+                      >
+                        Generate proof
                       </GhostBtn>
                     )
                   ) : (
@@ -563,6 +609,15 @@ export function O3GenerateProofs() {
         onProve={() => {
           setInfoOpen(false);
           generateBankProof();
+        }}
+      />
+      {/* Morpho loan "what we'll prove" — shows the storage leaf + proof chain; Prove sends the storage_proof tx. */}
+      <StorageProofInfoModal
+        open={loanInfoOpen}
+        onClose={() => setLoanInfoOpen(false)}
+        onAccept={() => {
+          setLoanInfoOpen(false);
+          setLoanAccepted(true);
         }}
       />
       <ProvingModal {...proving} onClose={onProvingClose} />

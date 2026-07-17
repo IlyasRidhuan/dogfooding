@@ -30,6 +30,7 @@
       "@aztec/aztec.js/wallet": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/wallet.d.ts"],
       "@aztec/aztec.js/fee": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/fee.d.ts"],
       "@aztec/aztec.js/protocol": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/protocol.d.ts"],
+      "@aztec/aztec.js/tx": ["../../aztec-packages-private/yarn-project/aztec.js/dest/api/tx.d.ts"],
       "@aztec/stdlib/gas": ["../../aztec-packages-private/yarn-project/stdlib/dest/gas/index.d.ts"],
       "@aztec/accounts/testing": ["../../aztec-packages-private/yarn-project/accounts/dest/testing/index.d.ts"],
       "@aztec/wallets/embedded": ["../../aztec-packages-private/yarn-project/wallets/dest/embedded/entrypoints/browser.d.ts"],
