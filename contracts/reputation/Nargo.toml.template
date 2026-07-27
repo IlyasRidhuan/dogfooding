@@ -1,7 +1,0 @@
-[package]
-name = "reputation_contract"
-type = "contract"
-
-[dependencies]
-aztec = { path = "{{AZTEC_PACKAGES}}/noir-projects/aztec-nr/aztec" }
-bb_proof_verification = { path = "{{AZTEC_PACKAGES}}/barretenberg/noir/bb_proof_verification" }

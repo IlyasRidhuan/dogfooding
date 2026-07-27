@@ -4,8 +4,7 @@
  * and funds its L2 Fee Juice balance (bridge from L1 anvil + claim), then memoizes the result so it
  * happens ONCE per backend process. No manifest file — the address is served via /api/fpc/operator.
  *
- * Lives under aztec-fpc/v5/ so its `@aztec/*` imports resolve to local-v5 via the node_modules symlink
- * (the FPC artifact + schnorr limbs are local-v5), even when imported by the npm-4.3.0 backend.
+ * The FPC artifact itself is compiled in /aztec-fpc (imported from its target/ below).
  */
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -27,7 +26,7 @@ import { createLogger } from '@aztec/foundation/log';
 import { GrumpkinScalar } from '@aztec/foundation/curves/grumpkin';
 import { operatorPublicKey } from './quote-signer.mjs';
 
-import fpcArtifactJson from '../target/fpc-FPCMultiAsset.json' with { type: 'json' };
+import fpcArtifactJson from '../../../aztec-fpc/target/fpc-FPCMultiAsset.json' with { type: 'json' };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KEY_FILE = join(HERE, '.operator-key.json');
@@ -78,11 +77,14 @@ async function deployAndFund() {
   const node = createAztecNodeClient(NODE_URL);
   const wallet = await EmbeddedWallet.create(NODE_URL, { ephemeral: true });
   const [lender, borrower, admin] = await getInitialTestAccountsData();
+  // The 5.0.1 sandbox's initial test accounts are the schnorr_initializerless variant —
+  // createSchnorrAccount (private_immutable) would derive a DIFFERENT address and the deploy
+  // below would fail with "Account ... does not exist on this wallet".
   for (const a of [lender, borrower, admin]) {
     try {
-      await wallet.createSchnorrAccount(a.secret, a.salt);
-    } catch {
-      /* already registered */
+      await wallet.createSchnorrInitializerlessAccount(a.secret, a.salt, a.signingKey);
+    } catch (e) {
+      log.debug(`test account ${a.address} registration skipped: ${e instanceof Error ? e.message : e}`);
     }
   }
   const deployer = admin.address; // pays deploy + claim fees (prefunded sandbox account)

@@ -91,11 +91,14 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   const wallet = await EmbeddedWallet.create(AZTEC_NODE_URL);
 
   const [lender, borrower, admin] = await getInitialTestAccountsData();
-  // Register the preset accounts. Idempotent across reloads: if the persisted
-  // wallet already has them, createSchnorrAccount throws and we ignore it.
+  // Register the preset accounts. The 5.0.1 sandbox's initial test accounts are the
+  // schnorr_initializerless contract variant — createSchnorrAccount (private_immutable) derives a
+  // DIFFERENT address, and later `from: admin.address` fails with "Account ... does not exist on
+  // this wallet". Idempotent across reloads: if the persisted wallet already has them, it throws
+  // and we ignore it.
   for (const acct of [lender, borrower, admin]) {
     try {
-      await wallet.createSchnorrAccount(acct.secret, acct.salt);
+      await wallet.createSchnorrInitializerlessAccount(acct.secret, acct.salt, acct.signingKey);
     } catch {
       /* already registered in the persisted wallet DB */
     }
@@ -108,17 +111,17 @@ async function bootstrapAztec(): Promise<AztecEnv> {
   const cached = loadCachedAddresses();
   if (cached) {
     try {
-      const token = TokenContract.at(AztecAddress.fromString(cached.token), wallet);
-      const shares = TokenContract.at(AztecAddress.fromString(cached.shares), wallet);
-      const vault = VaultContract.at(AztecAddress.fromString(cached.vault), wallet);
-      const lending = LendingContract.at(AztecAddress.fromString(cached.lending), wallet);
-      const reputation = ReputationContract.at(AztecAddress.fromString(cached.reputation), wallet);
+      const token = TokenContract.at(AztecAddress.fromStringUnsafe(cached.token), wallet);
+      const shares = TokenContract.at(AztecAddress.fromStringUnsafe(cached.shares), wallet);
+      const vault = VaultContract.at(AztecAddress.fromStringUnsafe(cached.vault), wallet);
+      const lending = LendingContract.at(AztecAddress.fromStringUnsafe(cached.lending), wallet);
+      const reputation = ReputationContract.at(AztecAddress.fromStringUnsafe(cached.reputation), wallet);
       const creditAgency = CreditAgencyContract.at(
-        AztecAddress.fromString(cached.creditAgency),
+        AztecAddress.fromStringUnsafe(cached.creditAgency),
         wallet,
       );
       const storageProof = StorageProofContract.at(
-        AztecAddress.fromString(cached.storageProof),
+        AztecAddress.fromStringUnsafe(cached.storageProof),
         wallet,
       );
       // Validity probe — a cheap public view. Throws if the sandbox restarted and these contracts no

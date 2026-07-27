@@ -1,16 +1,16 @@
-// Cross-language Schnorr verify-vector generator using the LOCAL v5 barretenberg bb.js.
+// Cross-language Schnorr verify-vector generator using the v5 barretenberg bb.js.
 //
-// The npm-installed @aztec/bb.js is 4.3.0 (legacy schnorr challenge), which does NOT match the v5
-// circuit's Schnorr-Grumpkin-Poseidon2 scheme. The locally-built v5 bb.js
-// (aztec-packages-private/barretenberg/ts) DOES. This script drives it directly to produce a vector
-// the v5-compiled circuit verifies. Pure ESM (no TS strip needed).
+// The old npm @aztec/bb.js 4.3.0 (legacy schnorr challenge) did NOT match the v5 circuit's
+// Schnorr-Grumpkin-Poseidon2 scheme; the npm 5.0.1 release (installed in blind-relay) DOES. This
+// script drives it directly to produce a vector the v5-compiled circuit verifies. Pure ESM (no TS
+// strip needed).
 //
 //   node zktls-poc/blind-relay/scripts/gen_schnorr_vector_v5.mjs
 //
 // Implements the SHARED message spec inline (mirrors msg_spec.nr / msg_spec.ts) using the v5
 // poseidon2Hash so there is exactly ONE hash implementation on the signer side.
 
-import { BarretenbergSync } from "/Users/ilyas/Code/dogfooding/aztec-packages-private/barretenberg/ts/dest/node/index.js";
+import { BarretenbergSync } from "../node_modules/@aztec/bb.js/dest/node/index.js";
 
 const MAX_HOST_LEN = 64;
 const MAX_RECORDS = 8;

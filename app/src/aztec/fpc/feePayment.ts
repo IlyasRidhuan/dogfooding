@@ -1,14 +1,13 @@
 /* FPC fee payment — pay an L2 tx fee in a token (our USDT) instead of Fee Juice.
  *
  * This is the browser side of the ported NethermindEth/aztec-fpc (see /aztec-fpc + memory fpc-v5-port).
- * It runs on the app's local-v5 aztec.js (the vite aliases point @aztec/* at the monorepo). The
- * operator's signing key NEVER reaches here — we just fetch a signed quote from the app backend and
- * hand its limbs to `fee_entrypoint`.
+ * The operator's signing key NEVER reaches here — we just fetch a signed quote from the app backend
+ * and hand its limbs to `fee_entrypoint`.
  *
  * Split of concerns (all the Node parts live in the app backend now):
- *   - backend `/api/fpc/operator` — deploys+funds the FPC on first call (aztec-fpc/v5/fpc-deploy.mjs),
+ *   - backend `/api/fpc/operator` — deploys+funds the FPC on first call (app/server/fpc/fpc-deploy.mjs),
  *     returns its address + operator.
- *   - backend `/api/fpc/quote`    — signs the fee quote (aztec-fpc/v5/quote-routes.mjs).
+ *   - backend `/api/fpc/quote`    — signs the fee quote (app/server/fpc/quote-routes.mjs).
  *   - THIS module (browser)       — fetches the FPC address + a quote, registers the FPC, builds the
  *     FeePaymentMethod.
  *
@@ -56,8 +55,8 @@ function fetchFpcInfo() {
     if (!res.ok) throw new Error(`FPC info request failed (${res.status}): ${await res.text()}`);
     const j = (await res.json()) as { fpc_address: string; operator_address: string };
     return {
-      fpcAddress: AztecAddress.fromString(j.fpc_address),
-      operatorAddress: AztecAddress.fromString(j.operator_address),
+      fpcAddress: AztecAddress.fromStringUnsafe(j.fpc_address),
+      operatorAddress: AztecAddress.fromStringUnsafe(j.operator_address),
     };
   })().catch((e) => {
     fpcInfoPromise = null; // let the next attempt retry (e.g. backend still deploying)

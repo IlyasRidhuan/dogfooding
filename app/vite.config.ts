@@ -4,14 +4,14 @@ import { nodePolyfills, type PolyfillOptions } from 'vite-plugin-node-polyfills'
 import path from 'node:path';
 import fs from 'node:fs';
 
-// The local v5 @aztec packages dynamically import contract-artifact JSON via native JSON-module
-// imports (`import(url, { with: { type: 'json' } })`). Vite's dev server transforms `.json` into a
-// JS module served as text/javascript, which the browser rejects for a `type: 'json'` import
+// The @aztec packages dynamically import contract-artifact JSON via native JSON-module imports
+// (`import(url, { with: { type: 'json' } })`). Vite's dev server transforms `.json` into a JS
+// module served as text/javascript, which the browser rejects for a `type: 'json'` import
 // ("Expected a JSON module script ... MIME type text/javascript"). This pre-middleware serves those
-// artifact JSONs (which live under the aztec-packages-private checkout, addressed via /@fs/) as raw
-// application/json so the native import succeeds. Scoped to that checkout so app-local JSON imports
-// (static, already handled by Vite) are untouched. Dev-only.
-const serveAztecArtifactJson = (repoRoot: string): Plugin => ({
+// artifact JSONs (under node_modules/@aztec, root-relative or via /@fs/) as raw application/json so
+// the native import succeeds. Scoped to @aztec so app-local JSON imports (static, already handled
+// by Vite) are untouched. Dev-only.
+const serveAztecArtifactJson = (appRoot: string): Plugin => ({
   name: 'aztec-artifact-json-mime',
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
@@ -21,9 +21,10 @@ const serveAztecArtifactJson = (repoRoot: string): Plugin => ({
       // Vite transforms to JS) send `Accept: */*` and must fall through to Vite, or they'd fail the
       // opposite MIME check ("expected JS module, got application/json").
       const wantsJson = (req.headers.accept ?? '').includes('application/json');
-      if (wantsJson && url.startsWith('/@fs/') && /\.json(\?|$)/.test(url)) {
-        const abs = decodeURIComponent(url.slice('/@fs'.length).split('?')[0]);
-        if (abs.startsWith(repoRoot)) {
+      if (wantsJson && /\.json(\?|$)/.test(url)) {
+        const p = decodeURIComponent(url.split('?')[0]);
+        const abs = p.startsWith('/@fs/') ? p.slice('/@fs'.length) : path.join(appRoot, p);
+        if (abs.includes('node_modules/@aztec/')) {
           try {
             const data = fs.readFileSync(abs);
             res.setHeader('Content-Type', 'application/json');
@@ -90,46 +91,10 @@ const nodePolyfillsFix = (options?: PolyfillOptions): Plugin => {
   } as Plugin;
 };
 
-// LOCAL AZTEC v5 LINKING
-// ----------------------
-// The app is pinned to local, source-built Aztec v5 packages in the aztec-packages-private
-// monorepo (branch v5-next) instead of the npm 4.3.0 release. We map every @aztec subpath the
-// app imports DIRECTLY to the concrete built file under that package's `dest/`, resolving each
-// package's `exports` map by hand (and picking the `browser` variant where the export is
-// conditional). Transitive @aztec deps (stdlib, foundation, etc.) are NOT listed here: they
-// resolve automatically through the monorepo's own yarn-project/node_modules/@aztec/* symlinks
-// when Vite walks up from each dest file, honouring those packages' own exports maps. bb.js and
-// the noir wasm packages stay in optimizeDeps.exclude (below) so their `import.meta.url` wasm
-// fetch keeps working.
-const AZ = path.resolve(__dirname, '../../aztec-packages-private');
-const YP = path.join(AZ, 'yarn-project');
+// The @aztec/* packages resolve straight from npm (5.0.1) via their exports maps — no aliases
+// needed. bb.js and the noir wasm packages stay in optimizeDeps.exclude (below) so their
+// `import.meta.url` wasm fetch keeps working.
 const aztecAliases = [
-  // @aztec/aztec.js/<subpath> -> aztec.js/dest/api/*.js
-  { find: '@aztec/aztec.js/abi', replacement: path.join(YP, 'aztec.js/dest/api/abi.js') },
-  { find: '@aztec/aztec.js/addresses', replacement: path.join(YP, 'aztec.js/dest/api/addresses.js') },
-  { find: '@aztec/aztec.js/authorization', replacement: path.join(YP, 'aztec.js/dest/api/authorization.js') },
-  { find: '@aztec/aztec.js/contracts', replacement: path.join(YP, 'aztec.js/dest/api/contract.js') },
-  { find: '@aztec/aztec.js/events', replacement: path.join(YP, 'aztec.js/dest/api/events.js') },
-  { find: '@aztec/aztec.js/fields', replacement: path.join(YP, 'aztec.js/dest/api/fields.js') },
-  { find: '@aztec/aztec.js/keys', replacement: path.join(YP, 'aztec.js/dest/api/keys.js') },
-  { find: '@aztec/aztec.js/node', replacement: path.join(YP, 'aztec.js/dest/api/node.js') },
-  { find: '@aztec/aztec.js/wallet', replacement: path.join(YP, 'aztec.js/dest/api/wallet.js') },
-  // FPC fee payment (pay tx fees in a token via the ported FPCMultiAsset — see aztec/fpc/feePayment.ts)
-  { find: '@aztec/aztec.js/fee', replacement: path.join(YP, 'aztec.js/dest/api/fee.js') },
-  { find: '@aztec/aztec.js/protocol', replacement: path.join(YP, 'aztec.js/dest/api/protocol.js') },
-  { find: '@aztec/aztec.js/tx', replacement: path.join(YP, 'aztec.js/dest/api/tx.js') },
-  { find: '@aztec/stdlib/gas', replacement: path.join(YP, 'stdlib/dest/gas/index.js') },
-  // @aztec/accounts/testing
-  { find: '@aztec/accounts/testing', replacement: path.join(YP, 'accounts/dest/testing/index.js') },
-  // @aztec/wallets/embedded (conditional export -> browser build)
-  { find: '@aztec/wallets/embedded', replacement: path.join(YP, 'wallets/dest/embedded/entrypoints/browser.js') },
-  // @aztec/bb.js is a real file: dependency now (local v5, self-contained — no @aztec workspace
-  // deps), so it resolves via node_modules + its exports map's `browser` condition. No alias needed;
-  // it stays in optimizeDeps.exclude below so its wasm `new URL(...)` loading isn't broken.
-  // Noir wasm packages: `module` field = web build (browser). Symlinked into yarn-project
-  // node_modules as @aztec/noir-acvm_js / @aztec/noir-noirc_abi.
-  { find: '@aztec/noir-acvm_js', replacement: path.join(AZ, 'noir/packages/acvm_js/web/acvm_js.js') },
-  { find: '@aztec/noir-noirc_abi', replacement: path.join(AZ, 'noir/packages/noirc_abi/web/noirc_abi_wasm.js') },
   // ZKPassport's own bb.js (4.2.0) — the version that MATCHES ZKPassport's proofs, used to verify
   // them on-device (see data/zkpassportVerify.ts). Distinct from the app's v5 @aztec/bb.js; aliased
   // so an explicit import resolves to the SDK's nested copy. Kept in optimizeDeps.exclude (its wasm).
@@ -141,11 +106,15 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
     plugins: [
-      // Serve the local v5 @aztec artifact JSONs as application/json (native JSON-module imports).
-      serveAztecArtifactJson(AZ),
+      // Serve the @aztec artifact JSONs as application/json (native JSON-module imports).
+      serveAztecArtifactJson(__dirname),
       react(),
       // Aztec SDK assumes Node builtins (pino reads process.env; crypto uses Buffer).
-      nodePolyfillsFix({ include: ['buffer', 'path', 'process', 'net', 'tty'] }),
+      // util/events/stream are needed by @aztec/foundation's pino logger, which is served
+      // un-prebundled since @aztec/kv-store joined optimizeDeps.exclude — without the polyfill
+      // alias, bare 'util' resolves to the CJS browserify package, whose named exports
+      // (e.g. `inspect`) don't exist when served raw as ESM.
+      nodePolyfillsFix({ include: ['buffer', 'path', 'process', 'net', 'tty', 'util', 'events', 'stream'] }),
       // Isolate the WHOLE app (COOP+COEP on every response) so bb.js threads in-page. Safe because
       // Plaid Hosted Link does not embed a cross-origin iframe (see comment above the plugin).
       crossOriginIsolatePlugin(),
@@ -165,10 +134,9 @@ export default defineConfig(({ mode }) => {
       // above, so self.crossOriginIsolated === true and bb.js threads in-page. Safe because Plaid
       // Hosted Link opens Plaid's own URL in a popup instead of embedding a cross-origin iframe.
       fs: {
-        // The @aztec/* packages are aliased to the local v5 build OUTSIDE this project root, and some
-        // (e.g. standard-contracts) dynamically import artifact JSON at runtime. Vite's dev server
-        // refuses to serve files outside the workspace unless they're explicitly allowed.
-        allow: [path.resolve(__dirname, '..'), AZ],
+        // Some app data (fixtures, contract artifacts) lives one level up in the repo. Vite's dev
+        // server refuses to serve files outside the workspace unless they're explicitly allowed.
+        allow: [path.resolve(__dirname, '..')],
       },
     },
     optimizeDeps: {
@@ -176,7 +144,38 @@ export default defineConfig(({ mode }) => {
       // Pre-bundling them into .vite/deps breaks that relative URL, so the wasm
       // fetch 404s and returns HTML -> "failed to match magic number". Excluding
       // them makes Vite serve them as ESM with the wasm URL intact.
-      exclude: ['@aztec/bb.js', '@aztec/noir-acvm_js', '@aztec/noir-noirc_abi', 'zkpassport-bb'],
+      //
+      // @aztec/kv-store spawns its OPFS SQLite worker the same way
+      // (`new Worker(new URL('./worker.js', import.meta.url), {type:'module'})`), and
+      // @aztec/sqlite3mc-wasm resolves sqlite3.wasm via `import.meta.url` too. If either is
+      // inlined into a .vite/deps chunk (e.g. via @aztec/wallets pre-bundling), the worker URL
+      // points at .vite/deps/worker.js which doesn't exist -> the worker dies before its first
+      // message -> "SQLite worker crashed: undefined".
+      exclude: [
+        '@aztec/bb.js',
+        '@aztec/noir-acvm_js',
+        '@aztec/noir-noirc_abi',
+        'zkpassport-bb',
+        '@aztec/kv-store',
+        '@aztec/sqlite3mc-wasm',
+      ],
+      // CJS deps imported from the now-un-prebundled @aztec/kv-store / @aztec/foundation source:
+      // deps imported only from excluded packages aren't auto-discovered by Vite, so they'd be
+      // served as raw CJS ("does not provide an export named ..."). Force-prebundle them for
+      // CJS->ESM interop. This list is the COMPLETE set of CJS deps reachable (browser-condition
+      // resolution) from the externalized kv-store entrypoints (@aztec/kv-store/sqlite-opfs and
+      // /stores, incl. the OPFS worker) — found by walking all ~1.5K files in that module graph.
+      //  - pino: @aztec/foundation's logger.
+      //  - msgpackr/index-no-eval: kv-store's `#msgpackr` subpath import resolves here in the
+      //    browser (kv-store package.json `imports` field); it's dist/index-no-eval.cjs.
+      //  - sha3, hash.js: @aztec/foundation/crypto (keccak, sha256).
+      //  - eventemitter3: its ESM wrapper default-imports its own CJS index.js.
+      include: ['pino', 'msgpackr/index-no-eval', 'sha3', 'hash.js', 'eventemitter3'],
+    },
+    worker: {
+      // kv-store's SQLite worker is an ES module (top-level `import`, `import.meta.url`);
+      // Vite's default worker format for `vite build` is iife, which breaks it.
+      format: 'es' as const,
     },
     define: {
       // bb.js reads these off process.env. Leaving BB_WASM_PATH undefined makes

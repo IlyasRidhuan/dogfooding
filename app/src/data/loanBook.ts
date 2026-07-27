@@ -73,13 +73,13 @@ export async function loanBookSupported(lending: LendingContract, from: AztecAdd
 
 /** Every loan ever opened (ids from LoanOpened events) with its CURRENT public status. */
 export async function fetchLoanBook(lending: LendingContract, from: AztecAddress): Promise<PublicLoan[]> {
-  const { events, maxLogsHit } = await getPublicEvents<LoanOpened>(
+  const { events, nextCursor } = await getPublicEvents<LoanOpened>(
     getNode(),
     LendingContract.events.LoanOpened,
     { contractAddress: lending.address },
   );
-  if (maxLogsHit) {
-    console.warn('loan-book: node capped LoanOpened logs — book may be incomplete');
+  if (nextCursor) {
+    console.warn('loan-book: more LoanOpened pages exist beyond the first — book may be incomplete');
   }
   console.debug(`loan-book: ${events.length} LoanOpened event(s) at ${lending.address.toString()}`);
 

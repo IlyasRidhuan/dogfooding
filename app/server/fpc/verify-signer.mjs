@@ -1,9 +1,9 @@
 /**
- * Self-test for quote-signer.mjs against the local-v5 toolchain (the one the FPC contract was
- * compiled with). Proves: operator pubkey derivation, the quote-hash preimage, signing to [Field;4]
+ * Self-test for quote-signer.mjs against the v5 toolchain (the one the FPC contract is compiled
+ * with). Proves: operator pubkey derivation, the quote-hash preimage, signing to [Field;4]
  * limbs, and that the SAME schnorr verify the contract uses (v0.4.0) accepts the signature.
  *
- * Run:  cd aztec-fpc/v5 && node verify-signer.mjs
+ * Run:  cd app/server/fpc && node verify-signer.mjs
  */
 
 import { Schnorr, SchnorrSignature } from '@aztec/foundation/crypto/schnorr';

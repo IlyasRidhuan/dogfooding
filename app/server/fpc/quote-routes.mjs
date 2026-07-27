@@ -4,9 +4,8 @@
  * Holds the operator's Schnorr signing key (SERVER-SIDE ONLY, via fpc-deploy.mjs) and signs fee quotes
  * the browser passes to `FPCMultiAsset.fee_entrypoint`. The FPC itself is deployed + funded lazily by
  * fpc-deploy.mjs (ensureFpc) — so the backend owns the FPC address; the browser fetches it from
- * getOperator() and the signed quotes from getQuote(). This file lives under aztec-fpc/v5/ so its
- * `@aztec/*` imports resolve to local-v5 via the node_modules symlink even though the backend's own
- * node_modules is npm 4.3.0. Only local-v5 produces the `[Field;4]` limbs v0.4.0 verify_signature wants.
+ * getOperator() and the signed quotes from getQuote(). The v5 @aztec/foundation schnorr produces the
+ * `[Field;4]` limbs the contract's v0.4.0 verify_signature wants (4.x signed a [u8;64] blob).
  */
 
 import { Fr } from '@aztec/foundation/curves/bn254';

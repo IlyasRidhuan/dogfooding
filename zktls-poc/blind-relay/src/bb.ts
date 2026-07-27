@@ -1,8 +1,7 @@
 // Shared accessor for bb.js (Barretenberg) — the relay's Poseidon2 + Schnorr signing primitives.
-// `@aztec/bb.js` is pinned (package.json `file:`) to the local aztec-packages-private/barretenberg/ts
-// build, the SAME barretenberg the circuit is compiled with, so the Schnorr challenge + Poseidon2
-// match in-circuit. (The npm @aztec/bb.js 4.3.0 uses a legacy Schnorr challenge that would not verify
-// in-circuit — that mismatch is why bb.js is a `file:` dependency, not the registry version.)
+// `@aztec/bb.js` is the npm 5.0.1 release, the SAME barretenberg the circuit is compiled with, so
+// the Schnorr challenge + Poseidon2 match in-circuit. (The old npm 4.3.0 used a legacy Schnorr
+// challenge that would not verify in-circuit — v5 was a local `file:` build until it hit npm.)
 import { BarretenbergSync } from "@aztec/bb.js";
 
 let apiPromise: Promise<BarretenbergSync> | null = null;

@@ -5,7 +5,7 @@
 Borrowers are underwritten on reputation (no collateral) and draw from a single
 USDC pool; lenders deposit into that pool by buying ERC-4626-style shares. Loans,
 credit lines and balances live in **private** notes; the pool's accounting is
-**public**. Built on [Aztec](https://aztec.network) (aztec.js / Noir, v4.3.0).
+**public**. Built on [Aztec](https://aztec.network) (aztec.js / Noir, v5.0.1).
 
 > Status: dogfooding prototype. Runs against a local Aztec sandbox with
 > deploy-on-boot test contracts.
@@ -28,31 +28,13 @@ Noir package, wired via path dependencies in the workspace.
 ## Prerequisites
 
 - Node 20+ and the [Aztec toolchain](https://docs.aztec.network) (`aztec`,
-  `aztec-nargo`) at **v4.3.0** — must match the app's `@aztec/*` deps.
+  `aztec-nargo`) at **v5.0.1** — must match the app's `@aztec/*` deps
+  (`aztec-up install 5.0.1 && aztec-up use 5.0.1`).
 - A running sandbox: `aztec start --sandbox` (defaults to `http://localhost:8080`).
-- A local **aztec-packages** checkout (the contracts depend on `aztec-nr` and
-  `barretenberg/noir` by path — see [Configure dependency paths](#configure-dependency-paths)).
 
-## Configure dependency paths
-
-The Noir contracts depend on `aztec-nr` and `barretenberg/noir` from a local
-aztec-packages checkout. Rather than hard-code an absolute path, the committed
-files are `Nargo.toml.template` (with a `{{AZTEC_PACKAGES}}` placeholder); the real
-`Nargo.toml` are **generated** and gitignored, so everyone points at their own build.
-
-Run once after cloning (and again whenever you move your aztec-packages checkout):
-
-```bash
-# the path is the ROOT of your aztec-packages checkout — the dir containing
-# noir-projects/aztec-nr and barretenberg/noir
-AZTEC_PACKAGES_PATH=~/Code/aztec-packages ./scripts/configure-nargo.sh
-# or pass it positionally:
-./scripts/configure-nargo.sh ~/Code/aztec-packages
-```
-
-This regenerates every contract `Nargo.toml` from its `.template`. Edit dependencies
-in the `.template` files, not the generated `Nargo.toml` (your edits would be
-overwritten on the next run and aren't tracked by git).
+The contracts depend on `aztec-nr` (and, for reputation, the monorepo's
+`bb_proof_verification`) as **git dependencies pinned to the `v5.0.1` tag** —
+no local aztec-packages checkout is needed; nargo fetches them on first compile.
 
 ## Contracts
 

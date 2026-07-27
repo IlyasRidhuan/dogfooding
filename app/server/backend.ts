@@ -31,10 +31,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { captureTls12 } from './capture_tls12.ts';
-// FPC quote signing (folded in from the standalone signer). This module lives under aztec-fpc/v5/ so
-// its @aztec/* imports resolve to local-v5 via that dir's node_modules symlink — the operator key
-// stays server-side here, never in the browser.
-import { getOperator, getQuote } from '../../aztec-fpc/v5/quote-routes.mjs';
+// FPC quote signing (folded in from the standalone signer) — the operator key stays server-side
+// here, never in the browser.
+import { getOperator, getQuote } from './fpc/quote-routes.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 

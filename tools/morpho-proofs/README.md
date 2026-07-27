@@ -60,7 +60,7 @@ The Aztec app consumes `app/src/data/fixtures/morphoBorrowerCapsules.json` — t
 toolkit stays pure-EVM (no `@aztec` dependency).
 
 To regenerate it (rarely needed): from `artifacts/borrower.capsule.json`, compute each capsule's
-`key = poseidon2_hash(separator, …)` with the **local-v5** `@aztec/foundation` poseidon2 (matching the
+`key = poseidon2_hash(separator, …)` with the v5 `@aztec/foundation` poseidon2 (matching the
 contract's `compute_*_capsule_key`; separators 100–103) and `fields` = the serialized Account/Node data.
-That step needs the workspace-pinned `@aztec` (not npm-installable), so run it from inside the
-aztec-packages monorepo. See the contract's `src/main.nr` for the exact key derivation.
+The npm `@aztec/foundation@5.0.1` works (e.g. resolve it from `app/node_modules`). See the contract's
+`src/main.nr` for the exact key derivation.

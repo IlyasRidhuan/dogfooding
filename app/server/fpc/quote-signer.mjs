@@ -1,11 +1,10 @@
 /**
- * FPC quote signer — v5 port (local-v5 toolchain).
+ * FPC quote signer — v5 port.
  *
  * The operator signs a fee quote with their Schnorr key (Grumpkin). The FPCMultiAsset contract's
  * `assert_valid_quote` verifies it inline with schnorr v0.4.0's `verify_signature`, so the signing
- * MUST use the matching toolchain: this module imports `@aztec/foundation` from the local-v5
- * monorepo (see ../v5/node_modules symlink). The 4.2.0 original signed to a [u8;64] hex blob; v0.4.0
- * takes a `(EmbeddedCurveScalar, EmbeddedCurveScalar)` tuple, so we emit the 4 field limbs
+ * MUST use the matching (v5) `@aztec/foundation`. The 4.2.0 original signed to a [u8;64] hex blob;
+ * v0.4.0 takes a `(EmbeddedCurveScalar, EmbeddedCurveScalar)` tuple, so we emit the 4 field limbs
  * [s.lo, s.hi, e.lo, e.hi] via SchnorrSignature.toLimbFields() — exactly what the contract reads as
  * `quote_sig: [Field; 4]`.
  *

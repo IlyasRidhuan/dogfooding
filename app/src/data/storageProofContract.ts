@@ -2,8 +2,8 @@
  * Drives the Aztec StorageProof contract's `storage_proof` (private storage path + enqueued public
  * account proof) from the browser.
  *
- * The contract is capsule-driven and the keys are poseidon2(...) matching the local-v5 contract, which
- * the 4.3.0 app can't compute in-browser. So the keys + data are PRECOMPUTED offline
+ * The contract is capsule-driven and the keys are poseidon2(...) matching the contract's
+ * compute_*_capsule_key. The keys + data are PRECOMPUTED offline
  * (contracts/storage_proofs/precompute-capsules.ts) into morphoBorrowerCapsules.json; here we just wrap
  * each with the deployed contract address. The function ARGS are pure-derived from the capsule fixture.
  */

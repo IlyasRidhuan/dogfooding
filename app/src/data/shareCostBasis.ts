@@ -73,17 +73,17 @@ interface TransferLog {
   blockNumberValue: number;
 }
 
-/** All Transfer events emitted by `contract`. Single query: the returned metadata drops the log
- *  index, so an `afterLog` pagination cursor can't be rebuilt from it — at demo scale the node's
- *  log cap is never hit, and if it ever is we warn instead of silently under-counting. */
+/** All Transfer events emitted by `contract`. Single query: at demo scale one page (the node's
+ *  per-tag cap) always covers every transfer, and if it ever doesn't we warn instead of silently
+ *  under-counting. */
 async function allTransfers(contract: AztecAddress): Promise<TransferLog[]> {
-  const { events, maxLogsHit } = await getPublicEvents<Transfer>(
+  const { events, nextCursor } = await getPublicEvents<Transfer>(
     getNode(),
     TokenContract.events.Transfer,
     { contractAddress: contract },
   );
-  if (maxLogsHit) {
-    console.warn(`portfolio-flows: node capped Transfer logs for ${contract.toString()} — stats may be incomplete`);
+  if (nextCursor) {
+    console.warn(`portfolio-flows: more Transfer pages exist for ${contract.toString()} — stats may be incomplete`);
   }
   return events.map((e) => ({
     event: e.event,

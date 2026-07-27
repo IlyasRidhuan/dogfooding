@@ -26,15 +26,11 @@ const OUT = join(HERE, '..', '..', 'app', 'src', 'aztec', 'tierTree.json');
 const SOURCE_ID = 10n; // Plaid credit-check reputation source (family) — public.
 const DEPTH = 8;
 
-// v5 (nargo 1.0.0-beta.22 / bb) — `aztec-bb` is NOT v5. Use the locally-built v5 bb so the derived
-// vk_hashes match the beta.22-compiled tier circuits + the v5 reputation contract's verify_honk_proof.
-// Override with BB=... if your bb lives elsewhere. The `write_vk -t noir-recursive` subcommand/flags
-// are unchanged in v5 (it still writes `vk` + `vk_hash` to the output dir). poseidon2 is unchanged
-// between @aztec/foundation 4.3.0 and v5 (verified: same hash for the same preimage), so the pinned
-// 4.3.0 foundation below still produces a root the v5 contract's poseidon2_hash accepts.
-const BB =
-  process.env.BB ??
-  '/Users/ilyas/Code/dogfooding/aztec-packages-private/barretenberg/cpp/build/bin/bb';
+// v5 — the toolchain's `aztec-bb` (v5.0.1 via aztec-up) derives vk_hashes that match the v5-compiled
+// tier circuits + the v5 reputation contract's verify_honk_proof. Override with BB=... if your bb
+// lives elsewhere. The `write_vk -t noir-recursive` subcommand/flags write `vk` + `vk_hash` to the
+// output dir.
+const BB = process.env.BB ?? `${process.env.HOME}/.aztec/current/bin/aztec-bb`;
 
 // The authorized tier leaves are the `zktls_credit_attestation` (AES-128-GCM / TLS 1.2) circuit's
 // vk_hashes — a drop-in for `plaid_credit_check` (same 3 public inputs, same `noir-recursive`
