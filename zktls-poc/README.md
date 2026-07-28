@@ -1,4 +1,4 @@
-# zkTLS Plaid credit-check — Aztec 4.3.0
+# zkTLS Plaid credit-check — Aztec v5
 
 Prove an attested **credit-card limit ≥ a threshold without revealing the value**, plus a
 **commitment to the account-holder's name**, as a Noir circuit that produces an **UltraHonk
@@ -9,9 +9,8 @@ authorizes those VK hashes, so which tier a holder used stays hidden. The name c
 exposed so it can later be matched against a zkPassport-provided name.
 
 Ported from [primus-labs/zktls-verification-noir](https://github.com/primus-labs/zktls-verification-noir)
-
-- [hashcloak/zktls_aztec_demo](https://github.com/hashcloak/zktls_aztec_demo) (which target
-  `4.2.0-aztecnr-rc.2`) to the **4.3.0 / nargo 1.0.0-beta.21** toolchain.
+(via [hashcloak/zktls_aztec_demo](https://github.com/hashcloak/zktls_aztec_demo)) to the
+**v5 / nargo 1.0.0-beta.22** toolchain — see "Why a port" below.
 
 ## Layout
 
@@ -44,7 +43,7 @@ capture" section below. The Plaid creds live ONLY in `app/server/.env` (server-s
 
 | Piece                                                                | State                                                                                                                             |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `primus_att_verifier_lib` (hash + commitment paths) on 4.3.0         | ✅ compiles                                                                                                                       |
+| `primus_att_verifier_lib` (hash + commitment paths) on v5/beta.22    | ✅ compiles                                                                                                                       |
 | `plaid_credit_check` tier circuits (workspace; one VK per threshold) | ✅ all 3 compile, **~83,863 gates** each (`aztec-bb gates`)                                                                       |
 | `chacha/chacha20_lib` (ChaCha20 block + stream `encrypt`)            | ✅ compiles + 3 RFC-8439 tests pass; **12,382 gates/block** (`aztec-bb`)                                                          |
 | `aes_gcm/zktls_credit_attestation` (INTEGRATED in-ZK AES-128-GCM)    | ✅ all 3 tier bins compile (`bin_tier_100/1000/10000`) + lib 26 tests pass; **~1,031,895 gates**. Trust anchor = an INDEPENDENT key-blind RELAY's secp256k1 sig over `{host, record_commitments, time}`; the circuit asserts the relay-attested host == pinned Plaid host and the decrypted record's commitment ∈ the relay's set (no prover self-signed key, no vacuous URL check). **SINGLE-ACCOUNT ONLY**. App proving path tier-aware (`app/.../proveCiphertext.ts`). Pending: registered relay key |
@@ -61,12 +60,12 @@ capture" section below. The Plaid creds live ONLY in `app/server/.env` (server-s
 
 ## Why a port (not the upstream demo)
 
-The upstream demo pins `4.2.0-aztecnr-rc.2`, whose `aztec-nr` does **not** compile under
-nargo beta.21 — failures are inside the library itself (`MockNote: Packable`, `u1` removed,
-`EmbeddedCurvePoint.is_infinite`, poseidon `RATE`). A 4.3.0 contract can only depend on libs
+The upstream demo pins the pre-v5 `4.2.0-aztecnr-rc.2`, whose `aztec-nr` does **not** compile
+under the current nargo — failures are inside the library itself (`MockNote: Packable`, `u1`
+removed, `EmbeddedCurvePoint.is_infinite`, poseidon `RATE`). A contract can only depend on libs
 that compile under the same toolchain, so the verifier had to be ported. `plaid_credit_check`
 uses the **hash path**. The **commitment path** (Pedersen on Grumpkin) is also ported to
-`primus_att_verifier_lib` for beta.21 (`verify_attestation_comm` / `verify_commitment_group`),
+`primus_att_verifier_lib` (`verify_attestation_comm` / `verify_commitment_group`),
 faithful to upstream: single Grumpkin G + a caller-supplied generator H, content pre-chunked
 into Fields, ECDSA over `hash`, batched-MSM group check. It hides low-entropy fields via
 blinding where the hash path's `sha256(value)` is brute-forceable.
