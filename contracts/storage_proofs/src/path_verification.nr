@@ -21,6 +21,9 @@ pub fn verify_path_section<let MAX_PATH_LENGTH: u32>(
                 assert(hash == parent);
 
                 let index = trie_key_nibbles[current_nibble_idx] as u32;
+                // rows[index] is only part of the keccak preimage when row_exist[index] is set;
+                // without this it is a free witness the traversal would follow.
+                assert(node.row_exist[index], "branch child does not exist");
                 parent = node.rows[index];
                 current_nibble_idx += 1;
             } else if node.is_extension_node() {
