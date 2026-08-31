@@ -109,8 +109,8 @@ These are encoded in the tokens module and components. Don't bypass them:
 ## Running
 
 ```bash
-npm install
-npm run dev          # http://localhost:5173
-npm run build
-npm run typecheck
+yarn install
+yarn dev             # http://localhost:5173
+yarn build
+yarn typecheck
 ```

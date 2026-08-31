@@ -1,5 +1,5 @@
 # Trimmed v5 port of NethermindEth/aztec-fpc — only the FPC contract is kept; it pays L2 tx fees in
-# the lending app's own v5 Token. Deps are git-pinned to the v5.0.1 release (see contracts/fpc).
+# the lending app's own v5 Token. Deps are git-pinned to the v5.2.0 release (see contracts/fpc).
 # The rest of the upstream repo (vendored token, services, sdk, docs,
 # faucet/noop/token_bridge, cold-start) was removed — see README.md.
 [workspace]
