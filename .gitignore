@@ -2,6 +2,11 @@
 node_modules/
 .pnp
 .pnp.js
+# Yarn Berry metadata (node-modules linker — only install-state lands here)
+.yarn/
+
+# Playwright MCP session artifacts
+.playwright-mcp/
 
 # This repo uses yarn; never commit npm lockfiles
 package-lock.json

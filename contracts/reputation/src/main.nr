@@ -136,7 +136,7 @@ pub contract Reputation {
             .select(
                 ReputationNote::properties().reputation_source_id,
                 Comparator.EQ,
-                reputation_source_id as Field,
+                reputation_source_id,
             )
             .select(
                 ReputationNote::properties().secret_reputation_id,
@@ -165,7 +165,7 @@ pub contract Reputation {
             .select(
                 ReputationNote::properties().reputation_source_id,
                 Comparator.EQ,
-                reputation_source_id as Field,
+                reputation_source_id,
             )
             .set_limit(1);
         let notes = self.storage.reputation_notes.at(owner).get_notes(options);

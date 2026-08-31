@@ -3,6 +3,6 @@ name = "lending_contract"
 type = "contract"
 
 [dependencies]
-aztec = { git = "https://github.com/AztecProtocol/aztec-nr", tag = "v5.0.1", directory = "aztec" }
+aztec = { git = "https://github.com/AztecProtocol/aztec-nr", tag = "v5.2.0", directory = "aztec" }
 vault_contract = {path= "../vault_contract"}
 credit_agency_contract = { path = "../../credit_agency" }
