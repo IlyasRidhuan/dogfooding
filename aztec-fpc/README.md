@@ -10,7 +10,7 @@ else was deleted. This was cloned, ported to v5, then trimmed in place.
 ## Contents
 
 - `contracts/fpc/` — the `FPCMultiAsset` Noir contract (private `fee_entrypoint` only; cold-start /
-  bridge deferred). Deps: `aztec-nr` as a git dependency pinned to `v5.0.1` + the app's own `Token`.
+  bridge deferred). Deps: `aztec-nr` as a git dependency pinned to `v5.2.0` + the app's own `Token`.
   Compile from here: `aztec compile --workspace`.
 - `target/fpc-FPCMultiAsset.json` — compiled artifact; the app's binding
   (`app/src/aztec/artifacts/FPCMultiAsset.ts`) imports it.
